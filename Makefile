@@ -27,7 +27,7 @@ CWD = ${PWD}
 
 # these must be absolute, as used in submodules.
 export sonLibRootDir = ${CWD}/submodules/sonLib
-.PHONY: all pangenome maf all_libs all_progs all.% clean clean.% selfClean suball suball1 suball2 suball.% subclean.% arch-flags
+.PHONY: all pangenome maf all_libs all_progs all.% clean clean.% selfClean suball suball1 suball2 suball.% subclean.% arch-flags lto-flags toolchain-ar toolchain-ranlib
 
 # Pinned, because make's default goal is whatever rule comes first and a helper target
 # above "all" would silently turn a bare "make" into a no-op that still exits 0.
@@ -39,6 +39,15 @@ export sonLibRootDir = ${CWD}/submodules/sonLib
 # each script re-implement the arm/legacy/x86 selection and drift out of sync, they ask here.
 arch-flags:
 	@echo '${CACTUS_ARCH_FLAGS}'
+
+lto-flags:
+	@echo '${CACTUS_LTO_FLAGS}'
+
+toolchain-ar:
+	@echo '${AR}'
+
+toolchain-ranlib:
+	@echo '${RANLIB}'
 
 ##
 # Building.  Declarative dependency graph so make -j overlaps submodules, libs, and progs.
@@ -385,7 +394,7 @@ suball.hal: suball.sonLib suball.jemalloc | ${BINDIR}
 # abPOA's makefile sets its own CFLAGS, so -static (make static, the binary release) reaches the abpoa
 # command's link line through LIB, its list of libraries, instead
 suball.abPOA: ${INCLDIR}/simde | ${BINDIR} ${LIBDIR} ${INCLDIR}
-	cd submodules/abPOA && CFLAGS="$(filter-out --pedantic,$(CFLAGS))" ${MAKE} LIB="-lm -lz -lpthread $${LIBS}"
+	cd submodules/abPOA && env -u CACTUS_ARCH CFLAGS="$(filter-out --pedantic,$(CFLAGS))" ${MAKE} LIB="-lm -lz -lpthread $${LIBS}"
 	@if [ -f submodules/abPOA/lib/libabpoa_sse2.a ]; then $(call linkFile,submodules/abPOA/lib/libabpoa_sse2.a,${LIBDIR}/libabpoa.a); fi
 	@if [ -f submodules/abPOA/lib/libabpoa_sse41.a ]; then $(call linkFile,submodules/abPOA/lib/libabpoa_sse41.a,${LIBDIR}/libabpoa.a); fi
 	@if [ -f submodules/abPOA/lib/libabpoa_avx2.a ]; then $(call linkFile,submodules/abPOA/lib/libabpoa_avx2.a,${LIBDIR}/libabpoa.a); fi
@@ -443,7 +452,7 @@ ifeq ($(lastzPgo),on)
 # falls back to a plain build, because a slower lastz beats no lastz.
 	@if LASTZ_DIR=$(CURDIR)/submodules/lastz PROFDIR=$(CURDIR)/submodules/lastz/pgo \
 	    MAKE="${MAKE}" LIBS="${jemallocSubLibs}" \
-	    CFLAGS="$${CFLAGS:-} ${CACTUS_ARCH_FLAGS}" ./build-tools/buildLastzPgo ; then \
+	    CFLAGS="$${CFLAGS:-} ${CACTUS_OPT_FLAGS}" LDFLAGS="$${LDFLAGS:-} ${CACTUS_OPT_FLAGS}" ./build-tools/buildLastzPgo ; then \
 	    : ; \
 	else \
 	    echo "lastz: profile-guided build failed, falling back to a plain build" ; \
@@ -472,24 +481,24 @@ suball.paffy: suball.jemalloc | ${BINDIR} ${LIBDIR} ${INCLDIR}
 
 suball.red: suball.jemalloc | ${BINDIR}
 	cd submodules/red && sed -i.bak -e '/LIBS/!s/-o \$$(TRed) \$$(OBJS)/-o $$(TRed) $$(OBJS) $$(LIBS)/' src/Makefile && rm -f src/Makefile.bak
-	cd submodules/red && CXXFLAGS="$${CXXFLAGS} ${CACTUS_ARCH_FLAGS}" LIBS="${jemallocSubLibs}" ${MAKE}
+	cd submodules/red && CXXFLAGS="$${CXXFLAGS} ${CACTUS_OPT_FLAGS}"${archLtoLd} LIBS="${jemallocSubLibs}" ${MAKE}
 	$(call linkInto,submodules/red/bin/Red,${BINDIR})
 
 suball.collapse-bubble: | ${BINDIR}
 	chmod +x submodules/collapse-bubble/scripts/merge_duplicates.py
 	$(call linkInto,submodules/collapse-bubble/scripts/merge_duplicates.py,${BINDIR})
 suball.FASTGA: suball.jemalloc | ${BINDIR}
-	cd submodules/FASTGA && sed -i.bak -e '/-lpthread/!s/-lm -lz/-lpthread -lm -lz/g' -e '/LIBS/!s/-lpthread -lm -lz/-lpthread -lm -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_ARCH_FLAGS}"
+	cd submodules/FASTGA && sed -i.bak -e '/-lpthread/!s/-lm -lz/-lpthread -lm -lz/g' -e '/LIBS/!s/-lpthread -lm -lz/-lpthread -lm -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}"
 	$(call linkInto,submodules/FASTGA/FastGA,${BINDIR})
 	$(call linkInto,submodules/FASTGA/ALNtoPAF,${BINDIR})
 	$(call linkInto,submodules/FASTGA/FAtoGDB,${BINDIR})
 	$(call linkInto,submodules/FASTGA/GIXmake,${BINDIR})
 	$(call linkInto,submodules/FASTGA/GIXrm,${BINDIR})
 suball.FASTAN: suball.jemalloc | ${BINDIR}
-	cd submodules/FASTAN && sed -i.bak -e 's/-lm -lz/-lm -lpthread -lz/g' -e '/LIBS/!s/-lm -lpthread -lz/-lm -lpthread -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_ARCH_FLAGS}" || true
+	cd submodules/FASTAN && sed -i.bak -e 's/-lm -lz/-lm -lpthread -lz/g' -e '/LIBS/!s/-lm -lpthread -lz/-lm -lpthread -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}" || true
 	$(call linkInto,submodules/FASTAN/FasTAN,${BINDIR})
 suball.alntools: | ${BINDIR}
-	cd submodules/alntools && ${MAKE} CC="$${CC:-gcc} ${CACTUS_ARCH_FLAGS}"
+	cd submodules/alntools && ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}"
 	$(call linkInto,submodules/alntools/tanbed,${BINDIR})
 
 # pgrealign (--pgrealign) is pip installed with cactus from its submodule (setup.py).  Its catalog stage
@@ -502,7 +511,7 @@ suball.alntools: | ${BINDIR}
 suball.pgrealign: ${BINDIR}/trfind ${BINDIR}/strf
 
 ${BINDIR}/trfind ${BINDIR}/strf: ${BINDIR}/%: submodules/pgrealign/pgrealign/c/%.c | ${BINDIR}
-	$${CC:-gcc} ${CACTUS_ARCH_FLAGS} -O2 -o $@ $< -lm $${LIBS}
+	$${CC:-gcc} ${CACTUS_OPT_FLAGS} -O2 -o $@ $< -lm $${LIBS}
 
 # centrolign (--centrolign) is built by its own CMake, in build/centrolign, which leaves its submodule's
 # tree clean.  It takes nothing from CFLAGS or CXXFLAGS, which make static and the binary release export
@@ -513,6 +522,8 @@ suball.centrolign: suball.jemalloc | ${BINDIR}
 	mkdir -p build/centrolign
 	cd build/centrolign && CFLAGS="" CXXFLAGS="" LDFLAGS="" cmake $(abspath submodules/centrolign) \
 	    -DCMAKE_C_FLAGS="${CACTUS_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${CACTUS_ARCH_FLAGS}" \
+	    $(if $(filter /%,${AR}),-DCMAKE_AR="${AR}") $(if $(filter /%,${RANLIB}),-DCMAKE_RANLIB="${RANLIB}") \
+	    $(if $(strip ${CACTUS_LTO_FLAGS}),-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON) \
 	    -DCMAKE_EXE_LINKER_FLAGS="$${LIBS}" -DCMAKE_CXX_STANDARD_LIBRARIES="${jemallocSubLibs} -lpthread" && \
 	    ${MAKE} centrolign_exec
 	$(call linkFile,build/centrolign/centrolign,${BINDIR}/centrolign)

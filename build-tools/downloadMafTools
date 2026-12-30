@@ -61,14 +61,26 @@ if [ -z "${CACTUS_ARCH_FLAGS}" ]; then
     echo "ERROR: 'make arch-flags' returned nothing; cannot determine the CPU baseline." >&2
     exit 1
 fi
+AR="${AR:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ar)}"
+RANLIB="${RANLIB:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ranlib)}"
+export AR RANLIB
+CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS:-$(env -u MAKEFLAGS make -s -C "${CWD}" lto-flags)}"
+# MAKEFLAGS is cleared here, so GCC -flto=auto has no jobserver and would spawn one worker per
+# hardware core on the node; cap LTO link parallelism to numcpu.
+if [[ "${CACTUS_LTO_FLAGS}" == "-flto=auto" ]]; then
+    CACTUS_LTO_FLAGS="-flto=${numcpu}"
+fi
 # autoconf's AC_PROG_CC supplies its default "-g -O2" only when CFLAGS is *unset*.  Setting
 # CFLAGS below to carry the arch flags therefore suppresses it, which would silently drop
 # samtools, bcftools and htslib to -O0 in any build that had not already chosen a level --
 # i.e. every non-release build, including the Docker image.  Choose the level here instead.
 case " ${CFLAGS:-} " in *" -O"*) ;; *) CFLAGS="${CFLAGS:-} -O2" ;; esac
 case " ${CXXFLAGS:-} " in *" -O"*) ;; *) CXXFLAGS="${CXXFLAGS:-} -O2" ;; esac
-export CFLAGS="${CFLAGS} ${CACTUS_ARCH_FLAGS}"
-export CXXFLAGS="${CXXFLAGS} ${CACTUS_ARCH_FLAGS}"
+export CFLAGS="${CFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
+export CXXFLAGS="${CXXFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
+if [[ -n "${CACTUS_LTO_FLAGS}" ]]; then
+    export LDFLAGS="${LDFLAGS:-} ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
+fi
 
 if [[ $FORCE -eq 1 ]]; then
 	 rm -rf ${mafBuildDir}

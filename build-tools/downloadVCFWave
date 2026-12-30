@@ -34,6 +34,13 @@ if [[ $FORCE -ne 1 ]]; then
 	 fi
 fi
 
+# Honor explicit numcpu, then SLURM allocation, then cgroup-aware nproc (Linux), then getconf (macOS/POSIX)
+if [ -z ${numcpu+x} ]; then
+	 numcpu=${SLURM_CPUS_PER_TASK:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}
+fi
+export numcpu
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-${numcpu}}
+
 # CPU baseline.  include.mk is the single source of truth; ask make for it rather than
 # duplicating the arm/legacy/x86 selection here, where it would silently drift.
 # MAKEFLAGS is cleared because "make binRelease" reaches this from inside a make recipe.
@@ -42,16 +49,22 @@ if [ -z "${CACTUS_ARCH_FLAGS}" ]; then
     echo "ERROR: 'make arch-flags' returned nothing; cannot determine the CPU baseline." >&2
     exit 1
 fi
-# vcflib's RelWithDebInfo supplies its own -O2, so unlike the other download scripts this one
-# does not need to pick an optimisation level, only to hand over the baseline.
-export CFLAGS="${CFLAGS:-} ${CACTUS_ARCH_FLAGS}"
-export CXXFLAGS="${CXXFLAGS:-} ${CACTUS_ARCH_FLAGS}"
-# Honor explicit numcpu, then SLURM allocation, then cgroup-aware nproc (Linux), then getconf (macOS/POSIX)
-if [ -z ${numcpu+x} ]; then
-	 numcpu=${SLURM_CPUS_PER_TASK:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}
+AR="${AR:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ar)}"
+RANLIB="${RANLIB:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ranlib)}"
+export AR RANLIB
+CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS:-$(env -u MAKEFLAGS make -s -C "${CWD}" lto-flags)}"
+# MAKEFLAGS is cleared here, so GCC -flto=auto has no jobserver and would spawn one worker per
+# hardware core on the node; cap LTO link parallelism to numcpu.
+if [[ "${CACTUS_LTO_FLAGS}" == "-flto=auto" ]]; then
+    CACTUS_LTO_FLAGS="-flto=${numcpu}"
 fi
-export numcpu
-export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-${numcpu}}
+# vcflib's RelWithDebInfo supplies its own -O2, so unlike the other download scripts this one
+# does not need to pick an optimisation level, only to hand over the baseline (and optional LTO).
+export CFLAGS="${CFLAGS:-} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
+export CXXFLAGS="${CXXFLAGS:-} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
+if [[ -n "${CACTUS_LTO_FLAGS}" ]]; then
+    export LDFLAGS="${LDFLAGS:-} ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
+fi
 
 # Mac: Homebrew's prefix (htslib, ...) is not on Apple clang's default search paths, and CMake's
 # FindOpenMP cannot find Homebrew's keg-only libomp for Apple clang by itself
@@ -72,6 +85,15 @@ rm -rf ${vcflibBuildDir}
 mkdir -p ${vcflibBuildDir}
 mkdir -p ${binDir}
 mkdir -p ${libDir}
+
+# Ensure CMake uses the compiler-matched gcc-ar/gcc-ranlib (or llvm-ar/llvm-ranlib) when
+# running CheckIPOSupported and archiving libvcflib.a (vcflib enables IPO/LTO automatically).
+if [[ ! -f "${CMAKE_TOOLCHAIN_FILE:-}" && ( "${AR}" == /* || "${RANLIB}" == /* ) ]]; then
+    : > "${vcflibBuildDir}/toolchain.cmake"
+    [[ "${AR}" == /* ]] && printf 'set(CMAKE_AR "%s" CACHE FILEPATH "")\n' "${AR}" >> "${vcflibBuildDir}/toolchain.cmake"
+    [[ "${RANLIB}" == /* ]] && printf 'set(CMAKE_RANLIB "%s" CACHE FILEPATH "")\n' "${RANLIB}" >> "${vcflibBuildDir}/toolchain.cmake"
+    export CMAKE_TOOLCHAIN_FILE="${vcflibBuildDir}/toolchain.cmake"
+fi
 
 cd ${vcflibBuildDir}
 git clone --recursive https://github.com/glennhickey/vcflib.git
@@ -104,7 +126,7 @@ else
 	 # against the shared library they found before vcflib switches to .a files.  The bundled
 	 # htslib runs its configure during the build, so the build gets the same flags.
 	 vcflibStatic=1
-	 if ! (export CFLAGS="${CACTUS_ARCH_FLAGS}" CXXFLAGS="${CACTUS_ARCH_FLAGS}" LDFLAGS="" LIBS=""
+	 if ! (export CFLAGS="${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" CXXFLAGS="${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" LDFLAGS="" LIBS=""
 		  cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_STATIC=ON .. && \
 			  cmake --build . --target ${tools} -- -j ${numcpu})
 	 then

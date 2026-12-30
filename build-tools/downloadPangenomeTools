@@ -95,14 +95,26 @@ if [ -z "${CACTUS_ARCH_FLAGS}" ]; then
     echo "ERROR: 'make arch-flags' returned nothing; cannot determine the CPU baseline." >&2
     exit 1
 fi
+AR="${AR:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ar)}"
+RANLIB="${RANLIB:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ranlib)}"
+export AR RANLIB
+CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS:-$(env -u MAKEFLAGS make -s -C "${CWD}" lto-flags)}"
+# MAKEFLAGS is cleared here, so GCC -flto=auto has no jobserver and would spawn one worker per
+# hardware core on the node; cap LTO link parallelism to numcpu.
+if [[ "${CACTUS_LTO_FLAGS}" == "-flto=auto" ]]; then
+    CACTUS_LTO_FLAGS="-flto=${numcpu}"
+fi
 # autoconf's AC_PROG_CC supplies its default "-g -O2" only when CFLAGS is *unset*.  Setting
 # CFLAGS below to carry the arch flags therefore suppresses it, which would silently drop
 # samtools, bcftools and htslib to -O0 in any build that had not already chosen a level --
 # i.e. every non-release build, including the Docker image.  Choose the level here instead.
 case " ${CFLAGS:-} " in *" -O"*) ;; *) CFLAGS="${CFLAGS:-} -O2" ;; esac
 case " ${CXXFLAGS:-} " in *" -O"*) ;; *) CXXFLAGS="${CXXFLAGS:-} -O2" ;; esac
-export CFLAGS="${CFLAGS} ${CACTUS_ARCH_FLAGS}"
-export CXXFLAGS="${CXXFLAGS} ${CACTUS_ARCH_FLAGS}"
+export CFLAGS="${CFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
+export CXXFLAGS="${CXXFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
+if [[ -n "${CACTUS_LTO_FLAGS}" ]]; then
+    export LDFLAGS="${LDFLAGS:-} ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
+fi
 
 if [[ $FORCE -eq 1 ]]; then
 	 rm -rf ${pangenomeBuildDir}
@@ -110,6 +122,16 @@ fi
 mkdir -p ${pangenomeBuildDir}
 mkdir -p ${binDir}
 mkdir -p ${libDir}
+
+# CMake only auto-detects llvm-ar/llvm-ranlib for Clang and ignores env AR/RANLIB for GCC.
+# Hand it full paths via CMAKE_TOOLCHAIN_FILE (never symlink ar/ranlib onto PATH, because
+# gcc-ar searches PATH for ar and would recurse).
+if [[ -z "${CMAKE_TOOLCHAIN_FILE:-}" && ( "${AR}" == /* || "${RANLIB}" == /* ) ]]; then
+    : > "${pangenomeBuildDir}/toolchain.cmake"
+    [[ "${AR}" == /* ]] && printf 'set(CMAKE_AR "%s" CACHE FILEPATH "")\n' "${AR}" >> "${pangenomeBuildDir}/toolchain.cmake"
+    [[ "${RANLIB}" == /* ]] && printf 'set(CMAKE_RANLIB "%s" CACHE FILEPATH "")\n' "${RANLIB}" >> "${pangenomeBuildDir}/toolchain.cmake"
+    export CMAKE_TOOLCHAIN_FILE="${pangenomeBuildDir}/toolchain.cmake"
+fi
 
 # minimap2
 # it has to be told to use NEON instead of SSE on ARM (detected as in include.mk)
@@ -380,6 +402,9 @@ fi
 # races against parallel targets (e.g. cp libhandlegraph.a lib/) under GNU Make 4.3+ -j; libbdsg's
 # Makefile also races on bdsg/obj (vgteam/libbdsg#240).
 mkdir -p deps/libbdsg-easy/lib deps/libbdsg-easy/include deps/libbdsg-easy/deps/libbdsg/bdsg/obj
+if [[ -f deps/libbdsg-easy/deps/libbdsg/Makefile ]]; then
+	 sed -i.bak -e 's/^[[:space:]]*ar rs /'$'\t''$(AR) rs /' deps/libbdsg-easy/deps/libbdsg/Makefile && rm -f deps/libbdsg-easy/deps/libbdsg/Makefile.bak
+fi
 if [[ $STATIC_CHECK -eq 1 ]]
 then
 	 env -u ENABLE_PHYLOP -u ENABLE_UDC -u KENTSRC make -j ${numcpu} "${hal2vgMakeArgs[@]}" static
@@ -457,6 +482,9 @@ if [[ -f "${pangenomeBuildDir}/hal2vg/deps/libbdsg-easy/lib/libbdsg.a" ]]; then
 else
 	 git submodule update --init --recursive deps/libbdsg-easy
 	 mkdir -p deps/libbdsg-easy/lib deps/libbdsg-easy/include deps/libbdsg-easy/deps/libbdsg/bdsg/obj
+	 if [[ -f deps/libbdsg-easy/deps/libbdsg/Makefile ]]; then
+		  sed -i.bak -e 's/^[[:space:]]*ar rs /'$'\t''$(AR) rs /' deps/libbdsg-easy/deps/libbdsg/Makefile && rm -f deps/libbdsg-easy/deps/libbdsg/Makefile.bak
+	 fi
 fi
 if [[ $STATIC_CHECK -eq 1 ]]
 then
@@ -601,7 +629,11 @@ cd odgi-v0.9.4
 # would drop the -fopenmp that Generic does supply through it.
 if [[ $STATIC_CHECK -eq 1 ]]
 then
-    CXXFLAGS="" CFLAGS="" LDFLAGS="" LIBS="" cmake -DBUILD_STATIC=1 -DCMAKE_BUILD_TYPE=Generic -DCMAKE_C_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}" -H. -Bbuild && CXXFLAGS="" CFLAGS="" LDFLAGS="" LIBS="" cmake --build build -- -j ${numcpu}
+    odgiStaticLdArgs=()
+    if [[ -n "${CACTUS_LTO_FLAGS}" ]]; then
+        odgiStaticLdArgs+=("-DCMAKE_EXE_LINKER_FLAGS=-O3 ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}")
+    fi
+    CXXFLAGS="" CFLAGS="" LDFLAGS="" LIBS="" cmake -DBUILD_STATIC=1 -DCMAKE_BUILD_TYPE=Generic -DCMAKE_C_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" -DCMAKE_CXX_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" "${odgiStaticLdArgs[@]}" -H. -Bbuild && CXXFLAGS="" CFLAGS="" LDFLAGS="" LIBS="" cmake --build build -- -j ${numcpu}
 elif [[ $isMac -eq 1 ]]
 then
     # Apple clang needs some help with odgi and what it bundles:
@@ -621,9 +653,9 @@ then
             CFLAGS="${CFLAGS} ${CPPFLAGS} -I${ompPrefix}/include" \
             CXXFLAGS="${CXXFLAGS} ${CPPFLAGS} -I${ompPrefix}/include -Wno-missing-template-arg-list-after-template-kw" \
             LDFLAGS="${LDFLAGS} -L${ompPrefix}/lib"
-     cmake -H. -Bbuild -DCMAKE_BUILD_TYPE=Generic -DCMAKE_C_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}" && cmake --build build -- -j ${numcpu})
+     cmake -H. -Bbuild -DCMAKE_BUILD_TYPE=Generic -DCMAKE_C_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" -DCMAKE_CXX_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" && cmake --build build -- -j ${numcpu})
 else
-    cmake -H. -Bbuild -DCMAKE_BUILD_TYPE=Generic -DCMAKE_C_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}" && cmake --build build -- -j ${numcpu}
+    cmake -H. -Bbuild -DCMAKE_BUILD_TYPE=Generic -DCMAKE_C_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" -DCMAKE_CXX_FLAGS_GENERIC="-O3 ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" && cmake --build build -- -j ${numcpu}
 fi
 if [[ $STATIC_CHECK -ne 1 || $(ldd bin/odgi | grep so | wc -l) -eq 0 ]]
 then
@@ -636,7 +668,7 @@ fi
 # vcfwave and the other vcflib tools: on Linux downloadVCFWave always builds them fully static,
 # and fails if they are not, so they go in the binary release too
 cd ${CWD}
-FORCE="${FORCE}" build-tools/downloadVCFWave ${STATIC_CHECK}
+FORCE="${FORCE}" CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS}" build-tools/downloadVCFWave ${STATIC_CHECK}
 
 cd ${CWD}
 rm -rf ${pangenomeBuildDir}

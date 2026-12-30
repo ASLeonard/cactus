@@ -22,8 +22,24 @@ do not use it.
 
 - CACTUS_LEGACY_ARCH - build for pre-AVX2 CPUs (`-msse2`), for the legacy binary release.
 
+- CACTUS_ARCH - target ISA shorthand passed as `-march=<arch>`, e.g. `CACTUS_ARCH=znver4`
+  (also auto-enables `avx512bw=1` for `abPOA`/`minipoa` when the compiler defines `__AVX512BW__`).
+
+- CACTUS_TUNE - microarchitecture tuning shorthand passed as `-mtune=<tune>`, e.g.
+  `CACTUS_TUNE=znver4` (keeps the portable `x86-64-v3` ISA when `CACTUS_ARCH` is unset).
+
 - CACTUS_ARCH_FLAGS - the baseline as literal compiler flags, e.g.
   `CACTUS_ARCH_FLAGS="-march=x86-64-v3 -mtune=znver3"`.  Overrides all of the above.
+
+- CACTUS_LTO - optional Link-Time Optimisation (off by default).
+  - `1` / `on` / `auto`: probes for `-flto=auto` (GCC, using Make's jobserver), `-flto=thin`
+    (Clang), or `-flto`.  Download scripts cap `-flto=auto` to `-flto=${numcpu}`.
+  - Any other value (e.g. `thin`, `4`): passed as `-flto=<value>`.
+  - Automatically disabled when `CGL_DEBUG` is set (unless `CACTUS_LTO_FLAGS` is set directly).
+  On non-Darwin platforms, `include.mk` automatically selects the compiler-matched
+  `gcc-ar`/`gcc-ranlib` (or `llvm-ar`/`llvm-ranlib`) wrappers resolved next to `CC` unless
+  `AR` / `RANLIB` are explicitly set, and passes them as full paths to CMake via
+  `CMAKE_AR`/`CMAKE_RANLIB` or `CMAKE_TOOLCHAIN_FILE`.
 
 Run `make arch-flags` to print what the baseline resolves to without building anything.
 The reasoning behind each value is in the comments in include.mk.

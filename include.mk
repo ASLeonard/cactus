@@ -32,6 +32,11 @@ INCLDIR = ${rootPath}/include
 sonLibRootDir ?= ${rootPath}/submodules/sonLib
 sonLibDir=${sonLibRootDir}/lib
 
+# Record whether the caller/include.local.mk explicitly set AR or RANLIB before
+# sonLib/include.mk runs "RANLIB ?= ranlib" (which changes origin RANLIB to "file").
+cactusArOrigin := $(origin AR)
+cactusRanlibOrigin := $(origin RANLIB)
+
 include ${sonLibRootDir}/include.mk
 
 #Turn asserts back on in spite of sonLib
@@ -55,6 +60,60 @@ endif
 ifndef TARGETOS
   TARGETOS := $(shell uname -s)
 endif
+
+# Prefer the compiler's LTO-plugin-aware archiver/ranlib wrappers (gcc-ar/gcc-ranlib or
+# llvm-ar/llvm-ranlib) on non-Darwin platforms unless the caller explicitly set AR/RANLIB.
+# Resolve relative to ${CC}'s real binary path first so HPC module / Spack toolchains (e.g.
+# GCC 12 module on an Ubuntu 22.04 host with system GCC 11) get their own matching plugin,
+# and emit full paths so CMake (-DCMAKE_AR / CMAKE_TOOLCHAIN_FILE) accepts them directly.
+# Skip Darwin: ld64 expects Apple's /usr/bin/ar symbol tables (which already handle Mach-O
+# LLVM bitcode via libLTO).
+ifneq ($(TARGETOS), Darwin)
+define _detectCompilerBinutil
+$(shell \
+	cc_prog="$$(printf '%s\n' '${CC}' | awk '{print $$1}')"; \
+	cc_bin="$$(command -v "$$cc_prog" 2>/dev/null || true)"; \
+	if [ -n "$$cc_bin" ]; then \
+		cc_real="$$(readlink -f "$$cc_bin" 2>/dev/null || printf '%s' "$$cc_bin")"; \
+		cc_dir="$$(dirname "$$cc_real")"; \
+		cc_base="$$(basename "$$cc_real")"; \
+		bin_dir="$$(dirname "$$cc_bin")"; \
+		defs="$$(${CC} -dM -E -x c /dev/null 2>/dev/null || true)"; \
+		cands=""; \
+		if printf '%s\n' "$$defs" | grep -q 'define __clang__ '; then \
+			if printf '%s\n' "$$cc_base" | grep -q 'clang'; then \
+				cands="$$cands $$cc_dir/$$(printf '%s' "$$cc_base" | sed 's/clang/llvm-$(1)/')"; \
+			fi; \
+			cands="$$cands $$cc_dir/llvm-$(1) $$bin_dir/llvm-$(1) $$(command -v llvm-$(1) 2>/dev/null || true)"; \
+		elif printf '%s\n' "$$defs" | grep -q 'define __GNUC__ '; then \
+			if printf '%s\n' "$$cc_base" | grep -q 'gcc'; then \
+				cands="$$cands $$cc_dir/$$(printf '%s' "$$cc_base" | sed 's/gcc/gcc-$(1)/')"; \
+			fi; \
+			cands="$$cands $$cc_dir/gcc-$(1) $$bin_dir/gcc-$(1) $$(command -v gcc-$(1) 2>/dev/null || true)"; \
+		fi; \
+		for c in $$cands; do \
+			if [ -n "$$c" ] && [ -x "$$c" ] && "$$c" --version >/dev/null 2>&1; then \
+				printf '%s\n' "$$c"; \
+				break; \
+			fi; \
+		done; \
+	fi)
+endef
+ifneq ($(filter default undefined,${cactusArOrigin}),)
+	_detectedAr := $(strip $(call _detectCompilerBinutil,ar))
+	ifneq (${_detectedAr},)
+		AR := ${_detectedAr}
+	endif
+endif
+ifneq ($(filter default undefined,${cactusRanlibOrigin}),)
+	_detectedRanlib := $(strip $(call _detectCompilerBinutil,ranlib))
+	ifneq (${_detectedRanlib},)
+		RANLIB := ${_detectedRanlib}
+	endif
+endif
+endif
+export AR
+export RANLIB
 
 # Control variable for jemalloc
 # Disable on Mac, disable when address sanitizer is active, disable for legacy arch builds
@@ -243,12 +302,31 @@ endif
 endif
 endif
 
+# Optional Link-Time Optimisation (LTO), off by default to keep development links fast:
+#   CACTUS_LTO=1 make -j 8           # auto: -flto=auto on GCC (uses Make jobserver), -flto=thin on Clang
+#   CACTUS_LTO=thin make -j 8        # explicit mode or thread count (-flto=<val>)
+# Disabled automatically when CGL_DEBUG is active unless CACTUS_LTO_FLAGS is set directly.
+ifeq (${CGL_DEBUG},)
+ifneq ($(filter-out 0 off no false,$(strip ${CACTUS_LTO})),)
+ifeq ($(filter 1 on yes true auto,$(strip ${CACTUS_LTO})),)
+	CACTUS_LTO_FLAGS ?= -flto=$(strip ${CACTUS_LTO})
+else
+	_ltoFlag := $(shell ${CC} -flto=auto -E -x c /dev/null >/dev/null 2>&1 && echo -flto=auto || (${CC} -flto=thin -E -x c /dev/null >/dev/null 2>&1 && echo -flto=thin || echo -flto))
+	CACTUS_LTO_FLAGS ?= ${_ltoFlag}
+endif
+endif
+endif
+CACTUS_OPT_FLAGS = $(strip ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS})
+
 # Both, deliberately.  Until now only CFLAGS carried an arch flag, so Red, hal's C++ and
 # cactus2hal were built at the plain x86-64 baseline -- confirmed against the shipped
 # binaries, where Red's only AVX2 is glibc's runtime-dispatched strcasecmp, never its own
 # code.  They are the components with the most headroom here, having had none at all.
-CFLAGS   += ${CACTUS_ARCH_FLAGS}
-CXXFLAGS += ${CACTUS_ARCH_FLAGS}
+CFLAGS   += ${CACTUS_OPT_FLAGS}
+CXXFLAGS += ${CACTUS_OPT_FLAGS}
+ifneq ($(strip ${CACTUS_LTO_FLAGS}),)
+LDFLAGS  += ${CACTUS_OPT_FLAGS}
+endif
 
 # ...but only for what this makefile compiles itself.  CFLAGS and CXXFLAGS are ordinary make
 # variables here, not exported, so "cd submodules/x && ${MAKE}" starts a make that re-derives
@@ -262,7 +340,8 @@ CXXFLAGS += ${CACTUS_ARCH_FLAGS}
 # Deliberately not "export CFLAGS": that would also push --pedantic, -D__AVX2__ -DUSE_SIMDE
 # and our libxml2 include path into every submodule, and abPOA already has to filter
 # --pedantic back out.  This hands over the baseline and nothing else.
-archEnv = CFLAGS="$${CFLAGS} ${CACTUS_ARCH_FLAGS}" CXXFLAGS="$${CXXFLAGS} ${CACTUS_ARCH_FLAGS}"
+archLtoLd = $(if $(strip ${CACTUS_LTO_FLAGS}), LDFLAGS="$${LDFLAGS} ${CACTUS_OPT_FLAGS}")
+archEnv = CFLAGS="$${CFLAGS} ${CACTUS_OPT_FLAGS}" CXXFLAGS="$${CXXFLAGS} ${CACTUS_OPT_FLAGS}"${archLtoLd}
 
 # ...but CFLAGS specifically must not be handed to a submodule that recursively builds bundled
 # third-party C.  Doing so makes CFLAGS environment-origin, and make then exports it onward
@@ -276,8 +355,8 @@ archEnv = CFLAGS="$${CFLAGS} ${CACTUS_ARCH_FLAGS}" CXXFLAGS="$${CXXFLAGS} ${CACT
 # Hand the baseline to those three, and to paffy, through CC instead.  A command-line
 # override reaches the nested makes through MAKEFLAGS just as effectively, but carries
 # nothing but the arch flag.  Not CXX, which would clobber sonLib's own clang++/g++ selection.
-archEnvExt = CXXFLAGS="$${CXXFLAGS} ${CACTUS_ARCH_FLAGS}"
-archCC = CC="$${CC:-cc} ${CACTUS_ARCH_FLAGS}"
+archEnvExt = CXXFLAGS="$${CXXFLAGS} ${CACTUS_OPT_FLAGS}"${archLtoLd}
+archCC = CC="$${CC:-cc} ${CACTUS_OPT_FLAGS}"
 
 # flags needed to include simde abpoa in cactus on any architecture
 ifdef CACTUS_LEGACY_ARCH
