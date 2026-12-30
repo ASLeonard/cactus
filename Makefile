@@ -372,8 +372,12 @@ suball.cactus2hal: suball.sonLib suball.hal all_libs.api
 	cd submodules/cactus2hal && ${archEnv} ${MAKE}
 	-$(call linkInto,submodules/cactus2hal/bin/*,bin)
 
-suball.hal: suball.sonLib
-	cd submodules/hal && ${archEnv} LIBS="${jemallocLib}" ${MAKE}
+# Spack's h5c++ wrapper echoes debug lines to stdout, which corrupts foo.depend when rules.mk
+# redirects stdout (>foo.depend); -MF writes the dependency rule directly from the compiler.
+# The fix belongs in hal's rules.mk, which would make the sed below redundant.
+suball.hal: suball.sonLib suball.jemalloc
+	sed -i.bak -e 's/ -c $$< >$$\*\.depend/ -MF $$*.depend -c $$</' submodules/hal/rules.mk && rm -f submodules/hal/rules.mk.bak
+	cd submodules/hal && ${archEnv} LIBS="${jemallocSubLibs}" ${MAKE}
 	-$(call linkInto,submodules/hal/bin/*,bin)
 	-@$(call linkFile,submodules/hal/lib/libHal.a,submodules/hal/lib/halLib.a)
 
@@ -451,12 +455,12 @@ else
 endif
 	ln -f submodules/lastz/src/lastz bin
 
-suball.paffy:
+suball.paffy: suball.jemalloc
 	# paffy carries its own sonLib clone, which is put at the commit cactus pins. That clone has only
 	# fetched what its own pin needed, so bring the commit over from cactus's checkout first.
 	git -C submodules/paffy/submodules/sonLib fetch -q $(CURDIR)/submodules/sonLib HEAD
 	git -C submodules/paffy/submodules/sonLib checkout -q $$(git -C submodules/sonLib rev-parse HEAD)
-	cd submodules/paffy && ${archEnvExt} LIBS="${jemallocLib}" ${MAKE} ${archCC}
+	cd submodules/paffy && ${archEnvExt} LIBS="${jemallocSubLibs}" ${MAKE} ${archCC}
 	rm -rf submodules/paffy/bin/*.dSYM
 	$(call linkInto,submodules/paffy/bin/[a-zA-Z]*,${BINDIR})
 # Not paffy/lib/*.a: that also has sonLib.a and cuTest.a from paffy's nested sonLib clone, and lib/

@@ -22,7 +22,7 @@
 # from bioconda's Mac packages instead
 
 # set this to one to make sure everything gets built statically (necessary for binary release)
-STATIC_CHECK=$1
+STATIC_CHECK=${1:-0}
 
 set -beEu -o pipefail
 
@@ -32,10 +32,12 @@ libDir=$(pwd)/lib
 # just use cactusRootPath for now
 dataDir=$(pwd)/src/cactus
 CWD=$(pwd)
-# works on MacOS and Linux
+# Honor explicit numcpu, then SLURM allocation, then cgroup-aware nproc (Linux), then getconf (macOS/POSIX)
 if [ -z ${numcpu+x} ]; then
-	 numcpu=$(getconf _NPROCESSORS_ONLN)
+	 numcpu=${SLURM_CPUS_PER_TASK:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}
 fi
+export numcpu
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-${numcpu}}
 
 # Mac: there are no static builds, the Linux release binaries used below are no use, and Homebrew's
 # prefix (boost, xz, libdeflate, ...) is not on Apple clang's default search paths
@@ -365,16 +367,42 @@ cd ${pangenomeBuildDir}
 git clone https://github.com/ComparativeGenomicsToolkit/hal2vg.git
 cd hal2vg
 git checkout 83ebded9ecccb9b35e9fbb95a7ac2091d85a8c96
-git submodule update --init --recursive
-# makeBinRelease and the Dockerfile set ENABLE_PHYLOP, ENABLE_UDC and KENTSRC for cactus's own
-# hal, whose phast and kent sit beside it.  hal2vg builds a second hal with neither, so those
-# have to be kept from it, or it tries to build halPhyloP and to link kent's jkweb.a and
-# samtabix and the build stops here.
+# Reuse cactus's already-built sonLib/pinchesAndCacti/hal/jemalloc archives when possible instead
+# of cloning and compiling a second copy.  makeBinRelease and the Dockerfile set ENABLE_UDC /
+# KENTSRC for cactus's own hal (embedding jkweb.a/samtabix references in libHal.a), and STATIC_CHECK=1
+# rebuilds with -static, so those builds still compile hal2vg's clean hal/sonLib submodules.
+hal2vgMakeArgs=()
+hal2vgSubmodules=(deps/libbdsg-easy)
+if [[ -f "${CWD}/submodules/jemalloc/lib/libjemalloc.a" ]]; then
+	 hal2vgMakeArgs+=("jemallocPath=${CWD}/submodules/jemalloc")
+else
+	 hal2vgSubmodules+=(deps/jemalloc)
+fi
+if [[ $STATIC_CHECK -ne 1 && -z "${ENABLE_UDC:-}" && -f "${CWD}/submodules/hal/lib/libHal.a" && -f "${CWD}/submodules/sonLib/lib/sonLib.a" && -f "${CWD}/submodules/sonLib/lib/cuTest.a" && -f "${CWD}/submodules/sonLib/lib/stPinchesAndCacti.a" ]]; then
+	 hal2vgMakeArgs+=(
+		  "sonLibRootPath=${CWD}/submodules/sonLib"
+		  "halRootPath=${CWD}/submodules/hal"
+		  -o "${CWD}/submodules/sonLib/lib/sonLib.a"
+		  -o "${CWD}/submodules/sonLib/lib/cuTest.a"
+		  -o "${CWD}/submodules/sonLib/lib/stPinchesAndCacti.a"
+		  -o "${CWD}/submodules/hal/lib/libHal.a"
+	 )
+else
+	 hal2vgSubmodules+=(deps/sonLib deps/pinchesAndCacti deps/hal)
+fi
+git submodule update --init --recursive "${hal2vgSubmodules[@]}"
+if [[ -f deps/hal/rules.mk ]]; then
+	 sed -i.bak -e 's/ -c $< >$\*\.depend/ -MF $*.depend -c $</' deps/hal/rules.mk && rm -f deps/hal/rules.mk.bak
+fi
+# libbdsg-easy relies on a .PHONY "-include .pre-build" rule to mkdir lib/ and include/, which
+# races against parallel targets (e.g. cp libhandlegraph.a lib/) under GNU Make 4.3+ -j; libbdsg's
+# Makefile also races on bdsg/obj (vgteam/libbdsg#240).
+mkdir -p deps/libbdsg-easy/lib deps/libbdsg-easy/include deps/libbdsg-easy/deps/libbdsg/bdsg/obj
 if [[ $STATIC_CHECK -eq 1 ]]
 then
-	 env -u ENABLE_PHYLOP -u ENABLE_UDC -u KENTSRC make -j ${numcpu} static
+	 env -u ENABLE_PHYLOP -u ENABLE_UDC -u KENTSRC make -j ${numcpu} "${hal2vgMakeArgs[@]}" static
 else
-	 env -u ENABLE_PHYLOP -u ENABLE_UDC -u KENTSRC make -j ${numcpu}
+	 env -u ENABLE_PHYLOP -u ENABLE_UDC -u KENTSRC make -j ${numcpu} "${hal2vgMakeArgs[@]}"
 fi
 for tool in hal2vg clip-vg halRemoveDupes halMergeChroms halUnclip filter-paf-deletions
 do
@@ -430,12 +458,13 @@ else
 	 fi
 fi
 
-# panpatch
+# panpatch (reuse libbdsg-easy already built for hal2vg above)
 cd ${pangenomeBuildDir}
-git clone --recursive https://github.com/glennhickey/panpatch.git
+git clone https://github.com/glennhickey/panpatch.git
 cd panpatch
 git checkout 30b42433b602f6cbeabf2a160c8fca1dd6de8f54
-git submodule update --init --recursive
+rm -rf deps/libbdsg-easy
+ln -s "${pangenomeBuildDir}/hal2vg/deps/libbdsg-easy" deps/libbdsg-easy
 if [[ $STATIC_CHECK -eq 1 ]]
 then
 	 make static -j ${numcpu}
@@ -598,7 +627,7 @@ fi
 # vcfwave and the other vcflib tools: on Linux downloadVCFWave always builds them fully static,
 # and fails if they are not, so they go in the binary release too
 cd ${CWD}
-build-tools/downloadVCFWave
+build-tools/downloadVCFWave ${STATIC_CHECK}
 cd ${CWD}
 mkdir -p ${pangenomeBuildDir}
 

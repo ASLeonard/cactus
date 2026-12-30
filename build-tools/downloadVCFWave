@@ -5,6 +5,8 @@
 # LD_LIBRARY_PATH, or one a system happens to have installed) at run time.  Mac cannot link fully
 # static binaries, so there they stay dynamic, with their libraries in lib/.
 
+STATIC_CHECK=${1:-0}
+
 set -beEu -o pipefail
 
 # Note: this bit below should be kept consistent with downloadPangenomeTools
@@ -27,10 +29,12 @@ fi
 # does not need to pick an optimisation level, only to hand over the baseline.
 export CFLAGS="${CFLAGS:-} ${CACTUS_ARCH_FLAGS}"
 export CXXFLAGS="${CXXFLAGS:-} ${CACTUS_ARCH_FLAGS}"
-# works on MacOS and Linux
+# Honor explicit numcpu, then SLURM allocation, then cgroup-aware nproc (Linux), then getconf (macOS/POSIX)
 if [ -z ${numcpu+x} ]; then
-	 numcpu=$(getconf _NPROCESSORS_ONLN)
+	 numcpu=${SLURM_CPUS_PER_TASK:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}
 fi
+export numcpu
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-${numcpu}}
 
 # Mac: Homebrew's prefix (htslib, ...) is not on Apple clang's default search paths, and CMake's
 # FindOpenMP cannot find Homebrew's keg-only libomp for Apple clang by itself
@@ -76,16 +80,26 @@ then
 		  -DOpenMP_C_FLAGS="${ompFlags}" -DOpenMP_C_LIB_NAMES=omp \
 		  -DOpenMP_CXX_FLAGS="${ompFlags}" -DOpenMP_CXX_LIB_NAMES=omp \
 		  -DOpenMP_omp_LIBRARY=${ompPrefix}/lib/libomp.dylib ..
-	 cmake --build . -- -j ${numcpu}
+	 cmake --build . --target ${tools} -- -j ${numcpu}
 else
 	 # BUILD_STATIC does the static linking itself, so vcflib gets the CPU baseline and nothing
 	 # else.  makeBinRelease exports -static in CFLAGS, CXXFLAGS, LDFLAGS and LIBS for everything
 	 # else, and with it CMake's library checks (FindLibLZMA, ...) fail: they link a test program
 	 # against the shared library they found before vcflib switches to .a files.  The bundled
 	 # htslib runs its configure during the build, so the build gets the same flags.
-	 (export CFLAGS="${CACTUS_ARCH_FLAGS}" CXXFLAGS="${CACTUS_ARCH_FLAGS}" LDFLAGS="" LIBS=""
-	  cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_STATIC=ON .. && \
-		  cmake --build . -- -j ${numcpu})
+	 vcflibStatic=1
+	 if ! (export CFLAGS="${CACTUS_ARCH_FLAGS}" CXXFLAGS="${CACTUS_ARCH_FLAGS}" LDFLAGS="" LIBS=""
+		  cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_STATIC=ON .. && \
+			  cmake --build . --target ${tools} -- -j ${numcpu})
+	 then
+		  if [[ $STATIC_CHECK -eq 1 ]]; then exit 1; fi
+		  echo "vcflib static build failed (missing static system .a libs); falling back to dynamic build with \$ORIGIN/../lib rpath" >&2
+		  vcflibStatic=0
+		  cd .. && rm -rf build && mkdir build && cd build
+		  cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
+			   -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON .. && \
+			   cmake --build . --target ${tools} -- -j ${numcpu}
+	 fi
 fi
 if [[ $isMac -eq 1 ]]
 then
@@ -104,14 +118,19 @@ then
 		  codesign --force -s - ${binDir}/${tool}
 	 done
 else
-	 for tool in ${tools}
-	 do
-		  if [[ $(ldd ${tool} | grep so | wc -l) -ne 0 ]]
-		  then
-				echo "ERROR: ${tool} is not statically linked" >&2
-				exit 1
-		  fi
-	 done
+	 if [[ $vcflibStatic -eq 1 ]]
+	 then
+		  for tool in ${tools}
+		  do
+				if [[ $(ldd ${tool} | grep so | wc -l) -ne 0 ]]
+				then
+					 echo "ERROR: ${tool} is not statically linked" >&2
+					 exit 1
+				fi
+		  done
+	 else
+		  cp -P libvcflib.so* contrib/WFA2-lib/libwfa2.so* ${libDir}/
+	 fi
 	 mv ${tools} ${binDir}
 fi
  

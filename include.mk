@@ -38,11 +38,19 @@ include ${sonLibRootDir}/include.mk
 #https://github.com/ComparativeGenomicsToolkit/cactus/issues/235
 CFLAGS += -UNDEBUG
 
-# Hack to include xml2
+# Locate libxml2 headers: honor CACTUS_LIBXML2_INCLUDE_PATH if set, otherwise query
+# pkg-config / xml2-config (used by HPC module systems, Conda, and Homebrew) before
+# falling back to /usr/include/libxml2.
 ifeq (${CACTUS_LIBXML2_INCLUDE_PATH},)
-CACTUS_LIBXML2_INCLUDE_PATH = /usr/include/libxml2
+	xml2PkgCflags := $(shell pkg-config --cflags-only-I libxml-2.0 2>/dev/null || xml2-config --cflags 2>/dev/null)
+	ifneq (${xml2PkgCflags},)
+		CFLAGS += ${xml2PkgCflags}
+	else
+		CFLAGS += -I/usr/include/libxml2
+	endif
+else
+	CFLAGS += -I${CACTUS_LIBXML2_INCLUDE_PATH}
 endif
-CFLAGS+= -I${CACTUS_LIBXML2_INCLUDE_PATH}
 
 ifndef TARGETOS
   TARGETOS := $(shell uname -s)

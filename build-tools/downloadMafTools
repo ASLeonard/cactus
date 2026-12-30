@@ -2,7 +2,7 @@
 # Download and statically build tools needed for MAF processing
 
 # set this to one to make sure everything gets built statically (necessary for binary release)
-STATIC_CHECK=$1
+STATIC_CHECK=${1:-0}
 
 set -beEu -o pipefail
 
@@ -11,10 +11,12 @@ binDir=$(pwd)/bin
 # just use cactusRootPath for now
 dataDir=$(pwd)/src/cactus
 CWD=$(pwd)
-# works on MacOS and Linux
+# Honor explicit numcpu, then SLURM allocation, then cgroup-aware nproc (Linux), then getconf (macOS/POSIX)
 if [ -z ${numcpu+x} ]; then
-	 numcpu=$(getconf _NPROCESSORS_ONLN)
+	 numcpu=${SLURM_CPUS_PER_TASK:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}
 fi
+export numcpu
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-${numcpu}}
 
 # Mac: Homebrew's prefix (lz4, which taffy's sonLib links, ...) is not on Apple clang's default
 # search paths
