@@ -1,21 +1,24 @@
 rootPath = ..
 include ${rootPath}/include.mk
 
-libSources = impl/*.c
-libHeaders = inc/*.h
+libSources = $(wildcard impl/*.c)
+libObjs = $(libSources:%.c=${OBJDIR}/%.o)
 
+CPPFLAGS += -Iinc -I${LIBDIR}
 CFLAGS += ${hiredisIncl}
 
+.PHONY: all all_libs all_progs clean
 all: all_libs
-all_progs : all_libs
+all_progs: all_libs
 all_libs: ${LIBDIR}/stCactusSetup.a
 
-${LIBDIR}/stCactusSetup.a : ${libSources} ${libHeaders} ${LIBDIR}/cactusLib.a ${sonLibDir}/sonLib.a
-	${CC} ${CPPFLAGS} ${CFLAGS} -I inc -I ${LIBDIR}/ -c ${libSources}
-	${AR} rc stCactusSetup.a *.o
-	${RANLIB} stCactusSetup.a
-	mv stCactusSetup.a ${LIBDIR}/
+${LIBDIR}/stCactusSetup.a: ${libObjs} ${LIBDIR}/cactusLib.a ${sonLibDir}/sonLib.a
+	rm -f $@
+	${AR} rc $@ ${libObjs}
+	${RANLIB} $@
 
-clean : 
-	rm -f *.o
+clean:
+	rm -rf ${OBJDIR} *.o
 	rm -f ${LIBDIR}/stCactusSetup.a
+
+-include $(libObjs:.o=.d)

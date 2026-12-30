@@ -27,7 +27,7 @@ CWD = ${PWD}
 
 # these must be absolute, as used in submodules.
 export sonLibRootDir = ${CWD}/submodules/sonLib
-.PHONY: all all.% clean clean.% selfClean suball suball.% subclean.% arch-flags
+.PHONY: all pangenome maf all_libs all_progs all.% clean clean.% selfClean suball suball1 suball2 suball.% subclean.% arch-flags
 
 # Pinned, because make's default goal is whatever rule comes first and a helper target
 # above "all" would silently turn a bare "make" into a no-op that still exits 0.
@@ -41,17 +41,18 @@ arch-flags:
 	@echo '${CACTUS_ARCH_FLAGS}'
 
 ##
-# Building.  First build submodules, then a pass for libs and a pass for bins
+# Building.  Declarative dependency graph so make -j overlaps submodules, libs, and progs.
 ##
-all:
-	mkdir -p ${BINDIR} ${LIBDIR} ${INCLDIR}
-ifeq ($(jemalloc),on)
-	${MAKE} suball.jemalloc
-endif
-	${MAKE} suball1
-	${MAKE} all_libs
-	${MAKE} all_progs
-	${MAKE} suball2
+${BINDIR} ${LIBDIR} ${INCLDIR}:
+	mkdir -p $@
+
+all: suball1 all_progs suball2
+
+pangenome: all
+	env -u MAKEFLAGS ./build-tools/downloadPangenomeTools ${STATIC_CHECK}
+
+maf: all
+	env -u MAKEFLAGS ./build-tools/downloadMafTools ${STATIC_CHECK}
 
 # Note: hdf5 from apt doesn't seem to work for static builds.  It should be installed
 # from source and configured with "--enable-static --disable-shared", then have its
@@ -74,26 +75,26 @@ check-static: static
 		exit 1;\
 	fi
 
-all_libs:
-	${MAKE} ${modules:%=all_libs.%}
-all_progs: all_libs
-	${MAKE} ${modules:%=all_progs.%}
+all_libs: ${modules:%=all_libs.%}
+all_progs: all_libs ${modules:%=all_progs.%}
 
-all_libs.%:
-	cd $* && ${MAKE} all_libs
-all_progs.%:
-	cd $* && ${MAKE} all_progs
+all_libs.%: | ${LIBDIR}
+	${MAKE} -C $* all_libs
+all_progs.%: | ${BINDIR} ${LIBDIR}
+	${MAKE} -C $* all_progs
 
-# special ordering
+# Cross-tier module and submodule dependencies so parallel -j builds stay correct without
+# sequential ${MAKE} barriers.  LDLIBS links cactusLibs, sonLibLibs, abpoa, minipoa and
+# jemalloc into module programs, so all_progs.% waits on all_libs (which transitively waits
+# on those submodules).
 all_libs.blastLib: all_libs.api
-
-# What the modules need from each other.  Before make 4.4, the .NOTPARALLEL below serialized this whole
-# file whatever it names, so the order of ${modules} was enough.  From 4.4 it only applies to what it
-# names, these run in parallel under -j, and a clean build stopped at "No rule to make target
-# ../lib/cactusLib.a".  stCactusToHal.a, which pipeline links, is built by hal's all_progs.
-all_libs.setup all_libs.caf all_libs.reference: all_libs.api
-all_libs.bar: all_libs.caf
-all_progs.pipeline: all_progs.hal
+all_libs.api: suball.sonLib suball.jemalloc
+all_libs.setup: all_libs.api
+all_libs.caf: all_libs.api suball.pinchesAndCacti suball.paffy suball.jemalloc
+all_libs.bar: all_libs.caf suball.cPecan suball.abPOA $(if $(filter on,$(minipoa)),suball.minipoa)
+all_libs.reference: all_libs.api suball.matchingAndOrdering suball.jemalloc
+all_libs.hal: all_libs.reference
+${modules:%=all_progs.%}: all_libs
 
 ##
 # tests, see DEVELOPMENT.md for environment variables controling tests.
@@ -288,7 +289,7 @@ panpatch_test_reference_local:
 # clean targets
 ##
 selfClean: ${modules:%=clean.%}
-	rm -rf include lib bin libexec ${versionPy} ${testOutDir} testTCDatabase build
+	rm -rf include lib bin libexec ${versionPy} ${testOutDir} testTCDatabase build build-pangenome-tools build-maf-tools
 
 clean.%:
 	cd $* && ${MAKE} clean
@@ -318,7 +319,7 @@ endef
 # make recopies the script every time, and bin/ has a hard link to the copy.  Its own make has to
 # keep running, so give the copy the source's time stamp back.  Then it only moves if the source
 # did.  The fix belongs in sonLib, as an order-only "| cP", which would make this line redundant.
-suball.sonLib:
+suball.sonLib: | ${BINDIR} ${LIBDIR}
 	cd submodules/sonLib && PKG_CONFIG_PATH=${CWD}/lib/pkgconfig:${PKG_CONFIG_PATH} ${archEnvExt} ${MAKE} ${archCC}
 	touch -r submodules/sonLib/sonLib_daemonize.py submodules/sonLib/bin/sonLib_daemonize.py
 	rm -rf submodules/sonLib/bin/*.dSYM
@@ -331,7 +332,7 @@ ifeq ($(jemalloc),on)
 # activity_callback.h) leaves those files naming headers that no longer exist, which the
 # next make reports as "No rule to make target ... needed by src/jemalloc.sym.o" after
 # configure has run.  The stale Makefile knows what it built; let it remove it.
-${LIBDIR}/libjemalloc.a: submodules/jemalloc/src/*.c
+${LIBDIR}/libjemalloc.a: submodules/jemalloc/src/*.c | ${LIBDIR}
 	+cd submodules/jemalloc && \
 	  (test -f Makefile && ${MAKE} clean || true) && \
 	  env CFLAGS="-O3 -g" CXXFLAGS="-O3 -g" LDFLAGS="" LIBS="" \
@@ -368,14 +369,14 @@ suball.cPecan: suball.sonLib
 	cd submodules/cPecan && ${archEnvExt} ${MAKE} ${archCC} INSTALL="install -p"
 	cp -p submodules/sonLib/C/inc/safesort.h submodules/sonLib/lib/safesort.h
 
-suball.cactus2hal: suball.sonLib suball.hal all_libs.api
+suball.cactus2hal: suball.sonLib suball.hal all_libs.api | ${BINDIR}
 	cd submodules/cactus2hal && ${archEnv} ${MAKE}
 	-$(call linkInto,submodules/cactus2hal/bin/*,bin)
 
 # Spack's h5c++ wrapper echoes debug lines to stdout, which corrupts foo.depend when rules.mk
 # redirects stdout (>foo.depend); -MF writes the dependency rule directly from the compiler.
 # The fix belongs in hal's rules.mk, which would make the sed below redundant.
-suball.hal: suball.sonLib suball.jemalloc
+suball.hal: suball.sonLib suball.jemalloc | ${BINDIR}
 	sed -i.bak -e 's/ -c $$< >$$\*\.depend/ -MF $$*.depend -c $$</' submodules/hal/rules.mk && rm -f submodules/hal/rules.mk.bak
 	cd submodules/hal && ${archEnv} LIBS="${jemallocSubLibs}" ${MAKE}
 	-$(call linkInto,submodules/hal/bin/*,bin)
@@ -383,7 +384,7 @@ suball.hal: suball.sonLib suball.jemalloc
 
 # abPOA's makefile sets its own CFLAGS, so -static (make static, the binary release) reaches the abpoa
 # command's link line through LIB, its list of libraries, instead
-suball.abPOA: ${INCLDIR}/simde
+suball.abPOA: ${INCLDIR}/simde | ${BINDIR} ${LIBDIR} ${INCLDIR}
 	cd submodules/abPOA && CFLAGS="$(filter-out --pedantic,$(CFLAGS))" ${MAKE} LIB="-lm -lz -lpthread $${LIBS}"
 	@if [ -f submodules/abPOA/lib/libabpoa_sse2.a ]; then $(call linkFile,submodules/abPOA/lib/libabpoa_sse2.a,${LIBDIR}/libabpoa.a); fi
 	@if [ -f submodules/abPOA/lib/libabpoa_sse41.a ]; then $(call linkFile,submodules/abPOA/lib/libabpoa_sse41.a,${LIBDIR}/libabpoa.a); fi
@@ -398,16 +399,16 @@ suball.abPOA: ${INCLDIR}/simde
 # The directory stands for the copy: it is newer than everything it was copied from until one of
 # those changes.  find, with no -type, so that a file deleted from simde counts as well, through
 # the mtime of the directory it was in.
-${INCLDIR}/simde: $(shell find submodules/abPOA/include/simde 2>/dev/null)
+${INCLDIR}/simde: $(shell find submodules/abPOA/include/simde 2>/dev/null) | ${INCLDIR}
 	rm -fr $@ && cp -r submodules/abPOA/include/simde ${INCLDIR}/
 
 # minipoa carries a plain Makefile for this, because cactus does not drive cmake and because
 # upstream's CMakeLists picks its SIMD backend by probing the build host.  It reads the same
-# avx2/sse41/sse2/armv8 environment variables include.mk already exports for abPOA, and produces a
+# avx512bw/avx2/sse41/sse2/armv8 environment variables include.mk exports for abPOA, and produces a
 # fixed archive name, so there is no need for abPOA's cascade of if-file-exists links.
 # Only minipoa_c.h is published: the rest of minipoa's headers are C++ and bar is C.
-suball.minipoa:
-	cd submodules/minipoa && ${MAKE}
+suball.minipoa: | ${LIBDIR} ${INCLDIR}
+	cd submodules/minipoa && ${archEnv} ${MAKE}
 	$(call linkInto,submodules/minipoa/lib/libminipoa.a,${LIBDIR})
 	$(call linkInto,submodules/minipoa/include/minipoa_c.h,${INCLDIR})
 
@@ -422,7 +423,7 @@ endif
 
 suball.lastz: suball.jemalloc ${BINDIR}/lastz
 
-${BINDIR}/lastz: ${lastzDepends}
+${BINDIR}/lastz: ${lastzDepends} | ${BINDIR}
 # Inject ${LIBS} into lastz's link lines so jemalloc reaches it.  This must not assume the
 # link line is still pristine: makeBinRelease seds 's/-lm/-lm -static/g' into this same file
 # *before* make runs, and the old pattern here ('-lm -o') then no longer matched, so ${LIBS}
@@ -455,7 +456,7 @@ else
 endif
 	ln -f submodules/lastz/src/lastz bin
 
-suball.paffy: suball.jemalloc
+suball.paffy: suball.jemalloc | ${BINDIR} ${LIBDIR} ${INCLDIR}
 	# paffy carries its own sonLib clone, which is put at the commit cactus pins. That clone has only
 	# fetched what its own pin needed, so bring the commit over from cactus's checkout first.
 	git -C submodules/paffy/submodules/sonLib fetch -q $(CURDIR)/submodules/sonLib HEAD
@@ -469,25 +470,25 @@ suball.paffy: suball.jemalloc
 	$(call linkInto,submodules/paffy/lib/stPaf.a submodules/paffy/lib/libsonLib.a,${LIBDIR})
 	$(call linkInto,submodules/paffy/inc/*.h,${INCLDIR})
 
-suball.red: suball.jemalloc
+suball.red: suball.jemalloc | ${BINDIR}
 	cd submodules/red && sed -i.bak -e '/LIBS/!s/-o \$$(TRed) \$$(OBJS)/-o $$(TRed) $$(OBJS) $$(LIBS)/' src/Makefile && rm -f src/Makefile.bak
 	cd submodules/red && CXXFLAGS="$${CXXFLAGS} ${CACTUS_ARCH_FLAGS}" LIBS="${jemallocSubLibs}" ${MAKE}
 	$(call linkInto,submodules/red/bin/Red,${BINDIR})
 
-suball.collapse-bubble:
+suball.collapse-bubble: | ${BINDIR}
 	chmod +x submodules/collapse-bubble/scripts/merge_duplicates.py
 	$(call linkInto,submodules/collapse-bubble/scripts/merge_duplicates.py,${BINDIR})
-suball.FASTGA: suball.jemalloc
+suball.FASTGA: suball.jemalloc | ${BINDIR}
 	cd submodules/FASTGA && sed -i.bak -e '/-lpthread/!s/-lm -lz/-lpthread -lm -lz/g' -e '/LIBS/!s/-lpthread -lm -lz/-lpthread -lm -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_ARCH_FLAGS}"
 	$(call linkInto,submodules/FASTGA/FastGA,${BINDIR})
 	$(call linkInto,submodules/FASTGA/ALNtoPAF,${BINDIR})
 	$(call linkInto,submodules/FASTGA/FAtoGDB,${BINDIR})
 	$(call linkInto,submodules/FASTGA/GIXmake,${BINDIR})
 	$(call linkInto,submodules/FASTGA/GIXrm,${BINDIR})
-suball.FASTAN: suball.jemalloc
+suball.FASTAN: suball.jemalloc | ${BINDIR}
 	cd submodules/FASTAN && sed -i.bak -e 's/-lm -lz/-lm -lpthread -lz/g' -e '/LIBS/!s/-lm -lpthread -lz/-lm -lpthread -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_ARCH_FLAGS}" || true
 	$(call linkInto,submodules/FASTAN/FasTAN,${BINDIR})
-suball.alntools:
+suball.alntools: | ${BINDIR}
 	cd submodules/alntools && ${MAKE} CC="$${CC:-gcc} ${CACTUS_ARCH_FLAGS}"
 	$(call linkInto,submodules/alntools/tanbed,${BINDIR})
 
@@ -500,7 +501,7 @@ suball.alntools:
 # leaves alone
 suball.pgrealign: ${BINDIR}/trfind ${BINDIR}/strf
 
-${BINDIR}/trfind ${BINDIR}/strf: ${BINDIR}/%: submodules/pgrealign/pgrealign/c/%.c
+${BINDIR}/trfind ${BINDIR}/strf: ${BINDIR}/%: submodules/pgrealign/pgrealign/c/%.c | ${BINDIR}
 	$${CC:-gcc} ${CACTUS_ARCH_FLAGS} -O2 -o $@ $< -lm $${LIBS}
 
 # centrolign (--centrolign) is built by its own CMake, in build/centrolign, which leaves its submodule's
@@ -508,7 +509,7 @@ ${BINDIR}/trfind ${BINDIR}/strf: ${BINDIR}/%: submodules/pgrealign/pgrealign/c/%
 # with sonLib's -Werror --pedantic, and -static comes in LIBS.  jemalloc, which takes a sixth to a quarter off
 # its peak memory, goes on the end of the link line (CMAKE_CXX_STANDARD_LIBRARIES): an archive only
 # replaces malloc when it comes after the objects that call it
-suball.centrolign: suball.jemalloc
+suball.centrolign: suball.jemalloc | ${BINDIR}
 	mkdir -p build/centrolign
 	cd build/centrolign && CFLAGS="" CXXFLAGS="" LDFLAGS="" cmake $(abspath submodules/centrolign) \
 	    -DCMAKE_C_FLAGS="${CACTUS_ARCH_FLAGS}" -DCMAKE_CXX_FLAGS="${CACTUS_ARCH_FLAGS}" \

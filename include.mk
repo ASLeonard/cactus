@@ -128,11 +128,14 @@ endif
 # machine-specific build, for binaries that will only ever run on the machine that compiled
 # them:
 #   CACTUS_NATIVE_BUILD=1 make
-# or, per-checkout and with no shell state to remember, put
-#   CACTUS_NATIVE_BUILD = 1
-# in include.local.mk, which is included at the top of this file, before the choice below is
-# made.  To pin an exact baseline by hand -- this beats both knobs, since CACTUS_ARCH_FLAGS
-# is taken with ?= below:
+# or target/tune a specific microarchitecture with shorthands:
+#   CACTUS_TUNE=znver4 make          # keeps portable x86-64-v3 ISA, tunes for Zen 4
+#   CACTUS_ARCH=znver4 make          # emits Zen 4 instructions (incl. AVX-512BW)
+#   CACTUS_ARCH=znver4 CACTUS_TUNE=znver4 make
+# or, per-checkout and with no shell state to remember, put any of these in include.local.mk,
+# which is included at the top of this file, before the choice below is made.  To pin an exact
+# flag string by hand -- this beats all other knobs, since CACTUS_ARCH_FLAGS is taken with ?=
+# below:
 #   CACTUS_ARCH_FLAGS="-march=x86-64-v3 -mtune=znver3" make
 #
 # x86-64-v3 rather than the bare -mavx2 this used to be.  That is not a portability change:
@@ -197,17 +200,16 @@ else ifdef CACTUS_LEGACY_ARCH
 	CACTUS_PORTABLE_ARCH_FLAGS = -msse2
 	CACTUS_NATIVE_ARCH_FLAGS = ${CACTUS_PORTABLE_ARCH_FLAGS}
 else
-#	flags to build abpoa
-	export avx2 = 1
 #	flags to include simde abpoa in cactus on X86
 	archV3 := $(shell ${CC} -march=x86-64-v3 -E -x c /dev/null > /dev/null 2>&1 && echo 1)
 	CACTUS_PORTABLE_ARCH_FLAGS = $(if ${archV3},-march=x86-64-v3,-mavx2)
 	CACTUS_NATIVE_ARCH_FLAGS = -march=native
 endif
 
-# PORTABLE tested first, so it beats the native knob: a shipping build stays portable however
-# CACTUS_NATIVE_BUILD is set.  An explicit CACTUS_ARCH_FLAGS still wins over both -- see the
-# ?= below, which is what allows that and so must stay on every branch.
+# PORTABLE tested first, so it beats the native, CACTUS_ARCH and CACTUS_TUNE knobs: a shipping
+# build stays portable however those knobs are set.  An explicit CACTUS_ARCH_FLAGS still wins
+# over every branch -- see the ?= below, which is what allows that and so must stay on every
+# branch.
 #
 # The native knob is tested for exactly 1, not with ifdef, which is true of any non-empty
 # value: CACTUS_NATIVE_BUILD=0 under ifdef would select native.  The same misparse of
@@ -216,10 +218,29 @@ endif
 # Anything but 1, unset and 0 included, is portable.
 ifdef CACTUS_PORTABLE_BUILD
 	CACTUS_ARCH_FLAGS ?= ${CACTUS_PORTABLE_ARCH_FLAGS}
+else ifneq ($(strip ${CACTUS_ARCH}${CACTUS_TUNE}),)
+	CACTUS_ARCH_BASE := $(if $(strip ${CACTUS_ARCH}),-march=$(strip ${CACTUS_ARCH}),$(if $(filter 1,$(strip ${CACTUS_NATIVE_BUILD})),${CACTUS_NATIVE_ARCH_FLAGS},${CACTUS_PORTABLE_ARCH_FLAGS}))
+	CACTUS_TUNE_FLAG := $(if $(strip ${CACTUS_TUNE}), -mtune=$(strip ${CACTUS_TUNE}))
+	CACTUS_ARCH_FLAGS ?= ${CACTUS_ARCH_BASE}${CACTUS_TUNE_FLAG}
 else ifeq ($(strip ${CACTUS_NATIVE_BUILD}),1)
 	CACTUS_ARCH_FLAGS ?= ${CACTUS_NATIVE_ARCH_FLAGS}
 else
 	CACTUS_ARCH_FLAGS ?= ${CACTUS_PORTABLE_ARCH_FLAGS}
+endif
+
+# Auto-select AVX-512BW vs AVX2 for abPOA and minipoa on x86_64 from the resolved
+# CACTUS_ARCH_FLAGS (unless the caller already pinned one of the SIMD env vars).
+ifndef arm
+ifndef CACTUS_LEGACY_ARCH
+ifeq ($(strip ${avx512bw}${avx512f}${avx2}${sse41}${sse2}),)
+	hasAvx512bw := $(shell ${CC} ${CACTUS_ARCH_FLAGS} -dM -E -x c /dev/null 2>/dev/null | grep -q 'define __AVX512BW__ ' && echo 1)
+	ifeq (${hasAvx512bw},1)
+		export avx512bw = 1
+	else
+		export avx2 = 1
+	endif
+endif
+endif
 endif
 
 # Both, deliberately.  Until now only CFLAGS carried an arch flag, so Red, hal's C++ and
@@ -302,3 +323,11 @@ ifeq ($(minipoa),on)
 endif
 LDLIBS += ${cactusLibs} ${sonLibLibs} ${LIBS} -L${rootPath}/lib -Wl,-rpath,${rootPath}/lib -labpoa ${minipoaLib} ${jemallocLib} -lz -lbz2 -lpthread -lm -lstdc++ -lm -lxml2 ${CACTUS_STATIC_LINK_FLAGS}
 LIBDEPENDS = ${sonLibDir}/sonLib.a ${sonLibDir}/cuTest.a ${jemallocDepends}
+
+# Shared per-file compilation rule with automatic header dependency tracking.
+OBJDIR ?= objs
+DEPFLAGS = -MMD -MP
+
+${OBJDIR}/%.o: %.c
+	@mkdir -p $(dir $@)
+	${CC} ${CPPFLAGS} ${CFLAGS} ${DEPFLAGS} -c $< -o $@

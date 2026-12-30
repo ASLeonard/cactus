@@ -6,16 +6,33 @@
 # static binaries, so there they stay dynamic, with their libraries in lib/.
 
 STATIC_CHECK=${1:-0}
+# set FORCE=1 to rebuild tools even if already present in bin/ (always forced when STATIC_CHECK=1)
+FORCE=${FORCE:-0}
+if [[ $STATIC_CHECK -eq 1 ]]; then
+	 FORCE=1
+fi
 
 set -beEu -o pipefail
 
 # Note: this bit below should be kept consistent with downloadPangenomeTools
 pangenomeBuildDir=$(pwd)/build-pangenome-tools
+vcflibBuildDir=${pangenomeBuildDir}/vcflib-build
 binDir=$(pwd)/bin
 libDir=$(pwd)/lib
 # just use cactusRootPath for now
 dataDir=$(pwd)/src/cactus
 CWD=$(pwd)
+tools="vcfwave vcfcreatemulti vcfbreakmulti vcfuniq vcffixup vcfleftshift"
+
+if [[ $FORCE -ne 1 ]]; then
+	 allPresent=1
+	 for tool in ${tools}; do
+		  [[ -e "${binDir}/${tool}" ]] || allPresent=0
+	 done
+	 if [[ $allPresent -eq 1 ]]; then
+		  exit 0
+	 fi
+fi
 
 # CPU baseline.  include.mk is the single source of truth; ask make for it rather than
 # duplicating the arm/legacy/x86 selection here, where it would silently drift.
@@ -51,12 +68,12 @@ fi
 export CMAKE_POLICY_VERSION_MINIMUM=${CMAKE_POLICY_VERSION_MINIMUM:-3.5}
 
 set -x
-rm -rf ${pangenomeBuildDir}
-mkdir -p ${pangenomeBuildDir}
+rm -rf ${vcflibBuildDir}
+mkdir -p ${vcflibBuildDir}
 mkdir -p ${binDir}
 mkdir -p ${libDir}
 
-cd ${pangenomeBuildDir}
+cd ${vcflibBuildDir}
 git clone --recursive https://github.com/glennhickey/vcflib.git
 cd vcflib
 # fork master (glennhickey/vcflib PRs #3-#9): vcfleftshift, vcfwave reporting a mismatch at the
@@ -73,7 +90,6 @@ cd build
 # Mac, BUILD_SHARED_LIBS=ON: vcflib's CMakeLists.txt no longer turns it on for a dynamic build, so
 # without it libvcflib is built static and there is no libvcflib.dylib to install below.
 # Linux, BUILD_STATIC=ON: links WFA2-lib and vcflib's own htslib (built without libcurl) statically.
-tools="vcfwave vcfcreatemulti vcfbreakmulti vcfuniq vcffixup vcfleftshift"
 if [[ $isMac -eq 1 ]]
 then
 	 cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
@@ -135,4 +151,4 @@ else
 fi
  
 cd ${CWD}
-rm -rf ${pangenomeBuildDir}
+rm -rf ${vcflibBuildDir}

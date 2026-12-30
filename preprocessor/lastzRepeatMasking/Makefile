@@ -3,19 +3,24 @@ include ${rootPath}/include.mk
 
 CFLAGS += ${hiredisIncl}
 
-all :  ${BINDIR}/cactus_fasta_fragments.py ${BINDIR}/cactus_fasta_softmask_intervals.py ${BINDIR}/cactus_covered_intervals
+progObjs = ${OBJDIR}/cactus_covered_intervals.o
 
-${BINDIR}/cactus_covered_intervals : *.c  ${LIBDEPENDS}
-	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o ${BINDIR}/cactus_covered_intervals cactus_covered_intervals.c ${LDLIBS}
+.PHONY: all clean
+all: ${BINDIR}/cactus_fasta_fragments.py ${BINDIR}/cactus_fasta_softmask_intervals.py ${BINDIR}/cactus_covered_intervals
 
-${BINDIR}/cactus_fasta_fragments.py : cactus_fasta_fragments.py
+${BINDIR}/cactus_covered_intervals: ${OBJDIR}/cactus_covered_intervals.o ${LIBDEPENDS}
+	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o $@ $< ${LDLIBS}
+
+${BINDIR}/cactus_fasta_fragments.py: cactus_fasta_fragments.py
 	cp cactus_fasta_fragments.py ${BINDIR}/cactus_fasta_fragments.py
 	chmod +x ${BINDIR}/cactus_fasta_fragments.py
 
-${BINDIR}/cactus_fasta_softmask_intervals.py : cactus_fasta_softmask_intervals.py
+${BINDIR}/cactus_fasta_softmask_intervals.py: cactus_fasta_softmask_intervals.py
 	cp cactus_fasta_softmask_intervals.py ${BINDIR}/cactus_fasta_softmask_intervals.py
 	chmod +x ${BINDIR}/cactus_fasta_softmask_intervals.py
 
-clean : 
-	rm -f *.o
-	rm -f  ${BINDIR}/cactus_lastzRepeatMask.py ${BINDIR}/cactus_fasta_fragments.py  ${BINDIR}/cactus_fasta_softmask_intervals.py ${BINDIR}/cactus_covered_intervals
+clean:
+	rm -rf ${OBJDIR} *.o
+	rm -f ${BINDIR}/cactus_lastzRepeatMask.py ${BINDIR}/cactus_fasta_fragments.py ${BINDIR}/cactus_fasta_softmask_intervals.py ${BINDIR}/cactus_covered_intervals
+
+-include $(progObjs:.o=.d)

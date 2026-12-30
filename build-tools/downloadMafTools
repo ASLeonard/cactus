@@ -3,6 +3,20 @@
 
 # set this to one to make sure everything gets built statically (necessary for binary release)
 STATIC_CHECK=${1:-0}
+# set FORCE=1 to rebuild tools even if already present in bin/ (always forced when STATIC_CHECK=1)
+FORCE=${FORCE:-0}
+if [[ $STATIC_CHECK -eq 1 ]]; then
+	 FORCE=1
+fi
+
+needTools() {
+	 [[ $FORCE -eq 1 ]] && return 0
+	 local f
+	 for f in "$@"; do
+		  [[ -e "$f" ]] || return 0
+	 done
+	 return 1
+}
 
 set -beEu -o pipefail
 
@@ -56,12 +70,16 @@ case " ${CXXFLAGS:-} " in *" -O"*) ;; *) CXXFLAGS="${CXXFLAGS:-} -O2" ;; esac
 export CFLAGS="${CFLAGS} ${CACTUS_ARCH_FLAGS}"
 export CXXFLAGS="${CXXFLAGS} ${CACTUS_ARCH_FLAGS}"
 
-rm -rf ${mafBuildDir}
+if [[ $FORCE -eq 1 ]]; then
+	 rm -rf ${mafBuildDir}
+fi
 mkdir -p ${mafBuildDir}
 mkdir -p ${binDir}
 
 # maf_stream
+if needTools "${binDir}/maf_stream"; then
 cd ${mafBuildDir}
+rm -rf maf_stream
 wget -nv --tries=5 --waitretry=3 --timeout=60 --retry-connrefused https://github.com/ComparativeGenomicsToolkit/maf_stream/releases/download/v0.1/maf_stream
 chmod +x maf_stream
 if [[ $STATIC_CHECK -ne 1 || $(ldd maf_stream | grep so | wc -l) -eq 0 ]]
@@ -70,9 +88,12 @@ then
 else
 	 exit 1
 fi
+fi
 
 # taffy
+if needTools "${binDir}/taffy"; then
 cd ${mafBuildDir}
+rm -rf samtools-1.23 samtools-1.23.tar.bz2 taffy
 wget -nv --tries=5 --waitretry=3 --timeout=60 --retry-connrefused https://github.com/samtools/samtools/releases/download/1.23/samtools-1.23.tar.bz2
 tar --no-same-owner -xf samtools-1.23.tar.bz2
 cd samtools-1.23
@@ -100,9 +121,12 @@ then
 else
     exit 1
 fi
+fi
 
 # mafTools
+if needTools "${binDir}/mafComparator" "${binDir}/mafFilter" "${binDir}/mafDuplicateFilter"; then
 cd ${mafBuildDir}
+rm -rf mafTools
 git clone https://github.com/ComparativeGenomicsToolkit/mafTools.git
 cd mafTools
 git checkout b78eda613f7045421434cc3835ef9b49d6885bd8
@@ -114,7 +138,7 @@ sed -ie 's/cflags =/cflags = ${CFLAGS}/g' inc/common.mk
 sed -ie  "s#sonLibPath = .*#sonLibPath = ${CWD}/submodules/sonLib/lib#g" inc/common.mk
 # sonLib reads gzipped fasta, so whatever links it needs zlib: add -lz after -lm on every link line
 find . -name "Makefile*" | xargs sed -i -e 's/\${lm}$/${lm} -lz/' -e 's/ -lm$/ -lm -lz/'
-make
+make -j ${numcpu}
 for mt in `ls bin/maf*`; do
 	 if [[ $STATIC_CHECK -ne 1 || $(ldd ${mt} | grep so | wc -l) -eq 0 ]]
 	 then
@@ -123,6 +147,7 @@ for mt in `ls bin/maf*`; do
 		  exit 1
 	 fi
 done
+fi
 
 
 cd ${CWD}

@@ -3,34 +3,33 @@ include ${rootPath}/include.mk
 
 CFLAGS += ${hiredisIncl}
 
-all: all_libs all_progs
-all_libs: 
-all_progs: all_libs
-	${MAKE} ${BINDIR}/cactus_analyseAssembly ${BINDIR}/cactus_makeAlphaNumericHeaders.py ${BINDIR}/cactus_filterSmallFastaSequences.py ${BINDIR}/cactus_softmask2hardmask ${BINDIR}/cactus_sanitizeFastaHeaders ${BINDIR}/cactus_redPrefilter
-	cd lastzRepeatMasking && ${MAKE} all
+progNames = cactus_analyseAssembly cactus_softmask2hardmask cactus_sanitizeFastaHeaders cactus_redPrefilter
+progObjs = $(progNames:%=${OBJDIR}/%.o)
 
-${BINDIR}/cactus_filterSmallFastaSequences.py : cactus_filterSmallFastaSequences.py
+.PHONY: all all_libs all_progs clean lastzRepeatMasking.all lastzRepeatMasking.clean
+all: all_libs all_progs
+all_libs:
+all_progs: all_libs ${progNames:%=${BINDIR}/%} ${BINDIR}/cactus_makeAlphaNumericHeaders.py ${BINDIR}/cactus_filterSmallFastaSequences.py lastzRepeatMasking.all
+
+lastzRepeatMasking.all:
+	${MAKE} -C lastzRepeatMasking all
+
+lastzRepeatMasking.clean:
+	${MAKE} -C lastzRepeatMasking clean
+
+${BINDIR}/cactus_filterSmallFastaSequences.py: cactus_filterSmallFastaSequences.py
 	cp cactus_filterSmallFastaSequences.py ${BINDIR}/cactus_filterSmallFastaSequences.py
 	chmod +x ${BINDIR}/cactus_filterSmallFastaSequences.py
 
-${BINDIR}/cactus_makeAlphaNumericHeaders.py : cactus_makeAlphaNumericHeaders.py
+${BINDIR}/cactus_makeAlphaNumericHeaders.py: cactus_makeAlphaNumericHeaders.py
 	cp cactus_makeAlphaNumericHeaders.py ${BINDIR}/cactus_makeAlphaNumericHeaders.py
 	chmod +x ${BINDIR}/cactus_makeAlphaNumericHeaders.py
 
-${BINDIR}/cactus_analyseAssembly : cactus_analyseAssembly.c ${LIBDEPENDS} ${LIBDIR}/cactusLib.a
-	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o ${BINDIR}/cactus_analyseAssembly cactus_analyseAssembly.c ${LIBDIR}/cactusLib.a ${LDLIBS}
+${progNames:%=${BINDIR}/%}: ${BINDIR}/%: ${OBJDIR}/%.o ${LIBDEPENDS} ${LIBDIR}/cactusLib.a
+	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o $@ $< ${LIBDIR}/cactusLib.a ${LDLIBS}
 
-${BINDIR}/cactus_softmask2hardmask : cactus_softmask2hardmask.c ${LIBDEPENDS} ${LIBDIR}/cactusLib.a
-	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o ${BINDIR}/cactus_softmask2hardmask cactus_softmask2hardmask.c ${LIBDIR}/cactusLib.a ${LDLIBS}
+clean: lastzRepeatMasking.clean
+	rm -rf ${OBJDIR} *.o
+	rm -f ${progNames:%=${BINDIR}/%} ${BINDIR}/cactus_makeAlphaNumericHeaders.py ${BINDIR}/cactus_filterSmallFastaSequences.py
 
-${BINDIR}/cactus_sanitizeFastaHeaders : cactus_sanitizeFastaHeaders.c ${LIBDEPENDS} ${LIBDIR}/cactusLib.a
-	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o ${BINDIR}/cactus_sanitizeFastaHeaders cactus_sanitizeFastaHeaders.c ${LIBDIR}/cactusLib.a ${LDLIBS}
-
-${BINDIR}/cactus_redPrefilter : cactus_redPrefilter.c ${LIBDEPENDS} ${LIBDIR}/cactusLib.a
-	${CC} ${CPPFLAGS} ${CFLAGS} ${LDFLAGS} -o ${BINDIR}/cactus_redPrefilter cactus_redPrefilter.c ${LIBDIR}/cactusLib.a ${LDLIBS}
-
-
-clean : 
-	rm -f *.o
-	rm -f ${BINDIR}/cactus_analyseAssembly ${BINDIR}/cactus_softmask2hardmask
-	cd lastzRepeatMasking && ${MAKE} clean
+-include $(progObjs:.o=.d)
