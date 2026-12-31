@@ -378,6 +378,7 @@ suball.pinchesAndCacti: suball.sonLib | ${BINDIR} ${LIBDIR}
 	    LIBDIR=$(CURDIR)/submodules/pinchesAndCacti/lib
 	$(call linkFile,submodules/pinchesAndCacti/lib/stPinchesAndCacti.a,${LIBDIR}/stPinchesAndCacti.a)
 	$(call linkFile,submodules/pinchesAndCacti/lib/stPinchesAndCacti.a,${sonLibDir}/stPinchesAndCacti.a)
+	$(call linkInto,submodules/pinchesAndCacti/lib/*.h,${sonLibDir})
 	$(call linkInto,submodules/pinchesAndCacti/bin/[a-zA-Z]*,${BINDIR})
 
 suball.matchingAndOrdering: suball.sonLib | ${BINDIR} ${LIBDIR}
@@ -390,6 +391,7 @@ suball.matchingAndOrdering: suball.sonLib | ${BINDIR} ${LIBDIR}
 
 suball.cPecan: suball.sonLib | ${BINDIR} ${LIBDIR}
 	mkdir -p submodules/cPecan/bin submodules/cPecan/lib
+	sed -i.bak -e 's|\.\./\.\./sonLib/lib/multipleAligner\.h|multipleAligner.h|' submodules/cPecan/tests/pairwiseAlignerTest.c && rm -f submodules/cPecan/tests/pairwiseAlignerTest.c.bak
 	cd submodules/cPecan && ${archEnvExt} ${MAKE} ${archCC} INSTALL="install -p" \
 	    BINDIR=$(CURDIR)/submodules/cPecan/bin \
 	    LIBDIR=$(CURDIR)/submodules/cPecan/lib \
