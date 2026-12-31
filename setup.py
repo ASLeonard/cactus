@@ -1,6 +1,9 @@
 from setuptools import setup, find_packages
+from pathlib import Path
 import os, sys
 import subprocess
+
+_here = Path(__file__).resolve().parent
 
 # FIXME this is duplicated in makefile, we need to sort this out
 versionFile = "src/cactus/shared/version.py"
@@ -30,9 +33,9 @@ setup(
     python_requires = '>=3.10',
 
     install_requires = [
-        'sonlib @ file:./submodules/sonLib',
+        f'sonlib @ {(_here / "submodules" / "sonLib").as_uri()}',
         # for --pgrealign, which also needs the trfind, trf and abpoa binaries that make builds
-        'pgrealign @ file:./submodules/pgrealign',
+        f'pgrealign @ {(_here / "submodules" / "pgrealign").as_uri()}',
         'decorator',
         'networkx>=2,!=2.8.1',
         'pytest',
