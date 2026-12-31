@@ -61,9 +61,14 @@ if [ -z "${CACTUS_ARCH_FLAGS}" ]; then
     echo "ERROR: 'make arch-flags' returned nothing; cannot determine the CPU baseline." >&2
     exit 1
 fi
+CC="${CC:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-cc)}"
+CXX="${CXX:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-cxx)}"
 AR="${AR:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ar)}"
 RANLIB="${RANLIB:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ranlib)}"
-export AR RANLIB
+export CC CXX AR RANLIB
+arMakeArgs=()
+[[ -n "${AR}" ]] && arMakeArgs+=("AR=${AR}")
+[[ -n "${RANLIB}" ]] && arMakeArgs+=("RANLIB=${RANLIB}")
 CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS:-$(env -u MAKEFLAGS make -s -C "${CWD}" lto-flags)}"
 # MAKEFLAGS is cleared here, so GCC -flto=auto has no jobserver and would spawn one worker per
 # hardware core on the node; cap LTO link parallelism to numcpu.
@@ -79,7 +84,7 @@ case " ${CXXFLAGS:-} " in *" -O"*) ;; *) CXXFLAGS="${CXXFLAGS:-} -O2" ;; esac
 export CFLAGS="${CFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
 export CXXFLAGS="${CXXFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
 if [[ -n "${CACTUS_LTO_FLAGS}" ]]; then
-    export LDFLAGS="${LDFLAGS:-} ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
+    export LDFLAGS="${LDFLAGS:-} -O2 ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
 fi
 
 if [[ $FORCE -eq 1 ]]; then
@@ -115,9 +120,9 @@ then
 	 SAMTOOLS_CONFIG_OPTS="--disable-shared --enable-static"
 fi
 ./configure --without-curses --disable-libcurl --enable-configure-htslib $SAMTOOLS_CONFIG_OPTS
-make -j ${numcpu}
+make -j ${numcpu} "${arMakeArgs[@]}"
 cd htslib-1.23
-make -j ${numcpu} libhts.a
+make -j ${numcpu} "${arMakeArgs[@]}" libhts.a
 export HTSLIB_CFLAGS=-I$(pwd)
 export HTSLIB_LIBS="$(pwd)/libhts.a -lbz2 -ldeflate -lm -lpthread -lz -llzma -pthread -lpthread"
 cd ${mafBuildDir}
@@ -150,7 +155,7 @@ sed -ie 's/cflags =/cflags = ${CFLAGS}/g' inc/common.mk
 sed -ie  "s#sonLibPath = .*#sonLibPath = ${CWD}/submodules/sonLib/lib#g" inc/common.mk
 # sonLib reads gzipped fasta, so whatever links it needs zlib: add -lz after -lm on every link line
 find . -name "Makefile*" | xargs sed -i -e 's/\${lm}$/${lm} -lz/' -e 's/ -lm$/ -lm -lz/'
-make -j ${numcpu}
+make -j ${numcpu} "${arMakeArgs[@]}"
 for mt in `ls bin/maf*`; do
 	 if [[ $STATIC_CHECK -ne 1 || $(ldd ${mt} | grep so | wc -l) -eq 0 ]]
 	 then

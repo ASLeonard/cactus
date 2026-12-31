@@ -95,9 +95,14 @@ if [ -z "${CACTUS_ARCH_FLAGS}" ]; then
     echo "ERROR: 'make arch-flags' returned nothing; cannot determine the CPU baseline." >&2
     exit 1
 fi
+CC="${CC:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-cc)}"
+CXX="${CXX:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-cxx)}"
 AR="${AR:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ar)}"
 RANLIB="${RANLIB:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ranlib)}"
-export AR RANLIB
+export CC CXX AR RANLIB
+arMakeArgs=()
+[[ -n "${AR}" ]] && arMakeArgs+=("AR=${AR}")
+[[ -n "${RANLIB}" ]] && arMakeArgs+=("RANLIB=${RANLIB}")
 CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS:-$(env -u MAKEFLAGS make -s -C "${CWD}" lto-flags)}"
 # MAKEFLAGS is cleared here, so GCC -flto=auto has no jobserver and would spawn one worker per
 # hardware core on the node; cap LTO link parallelism to numcpu.
@@ -113,7 +118,7 @@ case " ${CXXFLAGS:-} " in *" -O"*) ;; *) CXXFLAGS="${CXXFLAGS:-} -O2" ;; esac
 export CFLAGS="${CFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
 export CXXFLAGS="${CXXFLAGS} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
 if [[ -n "${CACTUS_LTO_FLAGS}" ]]; then
-    export LDFLAGS="${LDFLAGS:-} ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
+    export LDFLAGS="${LDFLAGS:-} -O2 ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
 fi
 
 if [[ $FORCE -eq 1 ]]; then
@@ -244,7 +249,7 @@ then
 	 SAMTOOLS_CONFIG_OPTS="--disable-shared --enable-static"
 fi
 ./configure --without-curses --disable-libcurl --enable-configure-htslib $SAMTOOLS_CONFIG_OPTS
-make -j ${numcpu}
+make -j ${numcpu} "${arMakeArgs[@]}" samtools
 if [[ $STATIC_CHECK -ne 1 || $(ldd samtools | grep so | wc -l) -eq 0 ]]
 then
 	 mv samtools ${binDir}
@@ -252,8 +257,7 @@ else
 	 exit 1
 fi
 cd htslib-1.23
-make -j ${numcpu} tabix
-make -j ${numcpu} bgzip
+make -j ${numcpu} "${arMakeArgs[@]}" tabix bgzip
 if [[ $STATIC_CHECK -ne 1 || $(ldd tabix | grep so | wc -l) -eq 0 ]]
 then
 	 mv tabix ${binDir}
@@ -275,13 +279,8 @@ rm -rf bcftools-1.23 bcftools-1.23.tar.bz2
 wget -nv --tries=5 --waitretry=3 --timeout=60 --retry-connrefused https://github.com/samtools/bcftools/releases/download/1.23/bcftools-1.23.tar.bz2
 tar --no-same-owner -xf bcftools-1.23.tar.bz2
 cd bcftools-1.23
-SAMTOOLS_CONFIG_OPTS=""
-if [[ $STATIC_CHECK -eq 1 ]]
-then
-	 SAMTOOLS_CONFIG_OPTS="--disable-bcftools-plugins"
-fi
-./configure $SAMTOOLS_CONFIG_OPTS
-make -j ${numcpu}
+./configure --disable-libcurl --enable-configure-htslib --disable-bcftools-plugins
+make -j ${numcpu} "${arMakeArgs[@]}" bcftools
 if [[ $STATIC_CHECK -ne 1 || $(ldd bcftools | grep so | wc -l) -eq 0 ]]
 then
 	 mv bcftools ${binDir}
@@ -668,7 +667,7 @@ fi
 # vcfwave and the other vcflib tools: on Linux downloadVCFWave always builds them fully static,
 # and fails if they are not, so they go in the binary release too
 cd ${CWD}
-FORCE="${FORCE}" CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS}" build-tools/downloadVCFWave ${STATIC_CHECK}
+FORCE="${FORCE}" build-tools/downloadVCFWave ${STATIC_CHECK}
 
 cd ${CWD}
 rm -rf ${pangenomeBuildDir}

@@ -27,7 +27,7 @@ CWD = ${PWD}
 
 # these must be absolute, as used in submodules.
 export sonLibRootDir = ${CWD}/submodules/sonLib
-.PHONY: all pangenome maf all_libs all_progs all.% clean clean.% selfClean suball suball1 suball2 suball.% subclean.% arch-flags lto-flags toolchain-ar toolchain-ranlib
+.PHONY: all pangenome maf all_libs all_progs all.% clean clean.% selfClean suball suball1 suball2 suball.% subclean.% arch-flags lto-flags toolchain-cc toolchain-cxx toolchain-ar toolchain-ranlib
 
 # Pinned, because make's default goal is whatever rule comes first and a helper target
 # above "all" would silently turn a bare "make" into a no-op that still exits 0.
@@ -42,6 +42,12 @@ arch-flags:
 
 lto-flags:
 	@echo '${CACTUS_LTO_FLAGS}'
+
+toolchain-cc:
+	@echo '${CC}'
+
+toolchain-cxx:
+	@echo '${CXX}'
 
 toolchain-ar:
 	@echo '${AR}'

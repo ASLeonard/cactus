@@ -49,22 +49,16 @@ if [ -z "${CACTUS_ARCH_FLAGS}" ]; then
     echo "ERROR: 'make arch-flags' returned nothing; cannot determine the CPU baseline." >&2
     exit 1
 fi
+CC="${CC:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-cc)}"
+CXX="${CXX:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-cxx)}"
 AR="${AR:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ar)}"
 RANLIB="${RANLIB:-$(env -u MAKEFLAGS make -s -C "${CWD}" toolchain-ranlib)}"
-export AR RANLIB
-CACTUS_LTO_FLAGS="${CACTUS_LTO_FLAGS:-$(env -u MAKEFLAGS make -s -C "${CWD}" lto-flags)}"
-# MAKEFLAGS is cleared here, so GCC -flto=auto has no jobserver and would spawn one worker per
-# hardware core on the node; cap LTO link parallelism to numcpu.
-if [[ "${CACTUS_LTO_FLAGS}" == "-flto=auto" ]]; then
-    CACTUS_LTO_FLAGS="-flto=${numcpu}"
-fi
-# vcflib's RelWithDebInfo supplies its own -O2, so unlike the other download scripts this one
-# does not need to pick an optimisation level, only to hand over the baseline (and optional LTO).
-export CFLAGS="${CFLAGS:-} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
-export CXXFLAGS="${CXXFLAGS:-} ${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}"
-if [[ -n "${CACTUS_LTO_FLAGS}" ]]; then
-    export LDFLAGS="${LDFLAGS:-} ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS}"
-fi
+export CC CXX AR RANLIB
+# vcflib's RelWithDebInfo supplies its own -O2 and enables CMAKE_INTERPROCEDURAL_OPTIMIZATION
+# via CheckIPOSupported (using CMAKE_AR/CMAKE_RANLIB).  Do not leak -flto through env
+# CFLAGS/LDFLAGS into ExternalProject_Add(htslib-EXT)'s configure step.
+export CFLAGS="${CFLAGS:-} ${CACTUS_ARCH_FLAGS}"
+export CXXFLAGS="${CXXFLAGS:-} ${CACTUS_ARCH_FLAGS}"
 
 # Mac: Homebrew's prefix (htslib, ...) is not on Apple clang's default search paths, and CMake's
 # FindOpenMP cannot find Homebrew's keg-only libomp for Apple clang by itself
@@ -101,6 +95,9 @@ cd vcflib
 # fork master (glennhickey/vcflib PRs #3-#9): vcfleftshift, vcfwave reporting a mismatch at the
 # edge of a block as its own SNP, faster vcffixup, vcfleftshift and vcfwave, and a newer WFA2-lib
 git checkout a01380f5089d3289cb82ce5fece90bea7648741b
+if [[ -f contrib/tabixpp/htslib/Makefile ]]; then
+	 sed -i.bak -e 's/^AR[[:space:]]*=[[:space:]]*ar$/AR ?= ar/' contrib/tabixpp/htslib/Makefile && rm -f contrib/tabixpp/htslib/Makefile.bak
+fi
 mkdir build
 cd build
 # RelWithDebInfo, not Debug: Debug is -g with no -O, which built vcffixup, vcfwave and the
@@ -111,7 +108,8 @@ cd build
 # recommends RelWithDebInfo.
 # Mac, BUILD_SHARED_LIBS=ON: vcflib's CMakeLists.txt no longer turns it on for a dynamic build, so
 # without it libvcflib is built static and there is no libvcflib.dylib to install below.
-# Linux, BUILD_STATIC=ON: links WFA2-lib and vcflib's own htslib (built without libcurl) statically.
+# Linux: only use BUILD_STATIC=ON for STATIC_CHECK=1 binary releases; normal source builds link
+# shared libraries with $ORIGIN/../lib rpath directly to avoid compiling vcflib/WFA2/htslib twice.
 if [[ $isMac -eq 1 ]]
 then
 	 cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
@@ -119,25 +117,20 @@ then
 		  -DOpenMP_CXX_FLAGS="${ompFlags}" -DOpenMP_CXX_LIB_NAMES=omp \
 		  -DOpenMP_omp_LIBRARY=${ompPrefix}/lib/libomp.dylib ..
 	 cmake --build . --target ${tools} -- -j ${numcpu}
-else
+elif [[ $STATIC_CHECK -eq 1 ]]
+then
 	 # BUILD_STATIC does the static linking itself, so vcflib gets the CPU baseline and nothing
 	 # else.  makeBinRelease exports -static in CFLAGS, CXXFLAGS, LDFLAGS and LIBS for everything
 	 # else, and with it CMake's library checks (FindLibLZMA, ...) fail: they link a test program
 	 # against the shared library they found before vcflib switches to .a files.  The bundled
 	 # htslib runs its configure during the build, so the build gets the same flags.
-	 vcflibStatic=1
-	 if ! (export CFLAGS="${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" CXXFLAGS="${CACTUS_ARCH_FLAGS}${CACTUS_LTO_FLAGS:+ ${CACTUS_LTO_FLAGS}}" LDFLAGS="" LIBS=""
-		  cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_STATIC=ON .. && \
-			  cmake --build . --target ${tools} -- -j ${numcpu})
-	 then
-		  if [[ $STATIC_CHECK -eq 1 ]]; then exit 1; fi
-		  echo "vcflib static build failed (missing static system .a libs); falling back to dynamic build with \$ORIGIN/../lib rpath" >&2
-		  vcflibStatic=0
-		  cd .. && rm -rf build && mkdir build && cd build
-		  cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
-			   -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON .. && \
-			   cmake --build . --target ${tools} -- -j ${numcpu}
-	 fi
+	 (export CFLAGS="${CACTUS_ARCH_FLAGS}" CXXFLAGS="${CACTUS_ARCH_FLAGS}" LDFLAGS="" LIBS=""
+	  cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_STATIC=ON .. && \
+		  cmake --build . --target ${tools} -- -j ${numcpu})
+else
+	 cmake -DZIG=OFF -DWFA_GITMODULE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
+		  -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON .. && \
+		  cmake --build . --target ${tools} -- -j ${numcpu}
 fi
 if [[ $isMac -eq 1 ]]
 then
@@ -156,7 +149,7 @@ then
 		  codesign --force -s - ${binDir}/${tool}
 	 done
 else
-	 if [[ $vcflibStatic -eq 1 ]]
+	 if [[ $STATIC_CHECK -eq 1 ]]
 	 then
 		  for tool in ${tools}
 		  do

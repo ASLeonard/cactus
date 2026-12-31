@@ -32,8 +32,9 @@ INCLDIR = ${rootPath}/include
 sonLibRootDir ?= ${rootPath}/submodules/sonLib
 sonLibDir=${sonLibRootDir}/lib
 
-# Record whether the caller/include.local.mk explicitly set AR or RANLIB before
+# Record whether the caller/include.local.mk explicitly set CC, AR, or RANLIB before
 # sonLib/include.mk runs "RANLIB ?= ranlib" (which changes origin RANLIB to "file").
+cactusCcOrigin := $(origin CC)
 cactusArOrigin := $(origin AR)
 cactusRanlibOrigin := $(origin RANLIB)
 
@@ -69,6 +70,15 @@ endif
 # Skip Darwin: ld64 expects Apple's /usr/bin/ar symbol tables (which already handle Mach-O
 # LLVM bitcode via libLTO).
 ifneq ($(TARGETOS), Darwin)
+# Align default CC (gcc) with sonLib/include.mk's CXX (g++) so HPC module GCC toolchains
+# without a "cc" symlink do not resolve CC to the host OS's /usr/bin/cc (e.g. GCC 11 on
+# Ubuntu 22.04 while module gcc/12.2.0 is loaded).
+ifneq ($(filter default undefined,${cactusCcOrigin}),)
+	_detectedGcc := $(shell command -v gcc 2>/dev/null)
+	ifneq (${_detectedGcc},)
+		CC = gcc
+	endif
+endif
 define _detectCompilerBinutil
 $(shell \
 	cc_prog="$$(printf '%s\n' '${CC}' | awk '{print $$1}')"; \
@@ -112,6 +122,8 @@ ifneq ($(filter default undefined,${cactusRanlibOrigin}),)
 	endif
 endif
 endif
+export CC
+export CXX
 export AR
 export RANLIB
 
@@ -324,8 +336,9 @@ CACTUS_OPT_FLAGS = $(strip ${CACTUS_ARCH_FLAGS} ${CACTUS_LTO_FLAGS})
 # code.  They are the components with the most headroom here, having had none at all.
 CFLAGS   += ${CACTUS_OPT_FLAGS}
 CXXFLAGS += ${CACTUS_OPT_FLAGS}
+_ltoOptLevel = $(if ${CGL_DEBUG},,-O3 )
 ifneq ($(strip ${CACTUS_LTO_FLAGS}),)
-LDFLAGS  += ${CACTUS_OPT_FLAGS}
+LDFLAGS  += ${_ltoOptLevel}${CACTUS_OPT_FLAGS}
 endif
 
 # ...but only for what this makefile compiles itself.  CFLAGS and CXXFLAGS are ordinary make
@@ -340,7 +353,7 @@ endif
 # Deliberately not "export CFLAGS": that would also push --pedantic, -D__AVX2__ -DUSE_SIMDE
 # and our libxml2 include path into every submodule, and abPOA already has to filter
 # --pedantic back out.  This hands over the baseline and nothing else.
-archLtoLd = $(if $(strip ${CACTUS_LTO_FLAGS}), LDFLAGS="$${LDFLAGS} ${CACTUS_OPT_FLAGS}")
+archLtoLd = $(if $(strip ${CACTUS_LTO_FLAGS}), LDFLAGS="$${LDFLAGS} ${_ltoOptLevel}${CACTUS_OPT_FLAGS}")
 archEnv = CFLAGS="$${CFLAGS} ${CACTUS_OPT_FLAGS}" CXXFLAGS="$${CXXFLAGS} ${CACTUS_OPT_FLAGS}"${archLtoLd}
 
 # ...but CFLAGS specifically must not be handed to a submodule that recursively builds bundled

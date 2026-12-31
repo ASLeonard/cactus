@@ -903,15 +903,15 @@ def setupBinaries(options):
 
     def verify_docker():
         # If running without Docker, verify that we can find the Cactus executables
-        from distutils.spawn import find_executable
-        if find_executable('docker') is None:
+        import shutil
+        if shutil.which('docker') is None:
             raise RuntimeError("The `docker` executable wasn't found on the "
                                "system. Please install Docker if possible, or "
                                "use --binariesMode local and add cactus's bin "
                                "directory to your PATH.")
     def verify_local():
-        from distutils.spawn import find_executable
-        if find_executable('cactus_consolidated') is None:
+        import shutil
+        if shutil.which('cactus_consolidated') is None:
             raise RuntimeError("Cactus isn't using Docker, but it can't find "
                                "the Cactus binaries. Please add Cactus's bin "
                                "directory to your PATH (and run `make` in the "
