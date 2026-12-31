@@ -105,6 +105,9 @@ RUN for i in /home/cactus/bin/* ; do \
 		 exit 1; \
 	 fi; \
 done && \
+for tool in cactus_consolidated cPecanRealign cPecanLastz hal2vg vcfwave minigraph odgi taffy mafComparator; do \
+	 test -x "/home/cactus/bin/${tool}" || { echo "ERROR: missing /home/cactus/bin/${tool}" >&2; exit 1; }; \
+done && \
 cactus --help >/dev/null && \
 cactus-pangenome --help >/dev/null && \
 python3 -c "import cactus, toil, pysam, edlib; assert hasattr(pysam, 'CMATCH')"

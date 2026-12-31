@@ -7,7 +7,7 @@ libSources = $(wildcard impl/*.c)
 progSources = cactus_consolidated.c ${libSources}
 progObjs = $(progSources:%.c=${OBJDIR}/%.o)
 
-commonCafLibs = ${LIBDIR}/stCactusToHal.a ${LIBDIR}/stReference.a ${LIBDIR}/cactusBarLib.a ${LIBDIR}/stCaf.a ${LIBDIR}/stCactusSetup.a ${sonLibDir}/stPinchesAndCacti.a ${sonLibDir}/matchingAndOrdering.a ${sonLibDir}/cPecanLib.a ${LIBDIR}/cactusLib.a ${LIBDIR}/stPaf.a
+commonCafLibs = ${LIBDIR}/stCactusToHal.a ${LIBDIR}/stReference.a ${LIBDIR}/cactusBarLib.a ${LIBDIR}/stCaf.a ${LIBDIR}/stCactusSetup.a ${LIBDIR}/stPinchesAndCacti.a ${LIBDIR}/matchingAndOrdering.a ${LIBDIR}/cPecanLib.a ${LIBDIR}/cactusLib.a ${LIBDIR}/stPaf.a
 # simde (included via abPOA) doesn't compile with --Werror --pedantic
 CFLAGS:=$(filter-out --pedantic,$(CFLAGS))
 # the -Wno-unused-function is required to include abpoa.h with CGL_DEBUG defined

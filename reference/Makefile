@@ -9,7 +9,7 @@ libObjs = $(libSources:%.c=${OBJDIR}/%.o)
 testSources = $(wildcard tests/*.c)
 testObjs = $(testSources:%.c=${OBJDIR}/%.o)
 
-commonReferenceLibs = ${sonLibDir}/matchingAndOrdering.a ${LIBDIR}/cactusLib.a
+commonReferenceLibs = ${LIBDIR}/matchingAndOrdering.a ${LIBDIR}/cactusLib.a
 stReferenceDependencies = ${commonReferenceLibs} ${LIBDEPENDS}
 stReferenceLibs = ${commonReferenceLibs} ${LDLIBS}
 

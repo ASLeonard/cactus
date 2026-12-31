@@ -146,7 +146,9 @@ else
 	 git submodule update --init --recursive
 fi
 export HALDIR=${CWD}/submodules/hal
-LIBS="${jemallocLib} -llz4 -lzstd" make -j ${numcpu} "${taffyMakeArgs[@]}"
+mkdir -p bin lib include
+LIBS="${jemallocLib} -llz4 -lzstd" make -j ${numcpu} abPOA
+LIBS="${jemallocLib} -llz4 -lzstd" make -j ${numcpu} "${taffyMakeArgs[@]}" -o abPOA -o ./lib/libabpoa.a
 if [[ $STATIC_CHECK -ne 1 || $(ldd bin/taffy | grep so | wc -l) -eq 0 ]]
 then
     mv bin/taffy ${binDir}
@@ -170,10 +172,12 @@ sed -ie 's/cflags =/cflags = ${CFLAGS}/g' inc/common.mk
 sed -ie  "s#sonLibPath = .*#sonLibPath = ${CWD}/submodules/sonLib/lib#g" inc/common.mk
 # sonLib reads gzipped fasta, so whatever links it needs zlib: add -lz after -lm on every link line
 find . -name "Makefile*" | xargs sed -i -e 's/\${lm}$/${lm} -lz/' -e 's/ -lm$/ -lm -lz/'
-# mafTools' top-level Makefile runs lib.all and sibling maf* sub-Makefiles concurrently, while
-# each sub-Makefile independently invokes `cd ../lib && make common.o` (racing on common.o.tmp)
-# and `cd ../external && make CuTest.a`. Build serially (takes ~2s).
-make -j 1 "${arMakeArgs[@]}"
+# Build shared prerequisites (lib/common.o, lib/sharedMaf.o, external/CuTest.a) first so sibling
+# maf* sub-Makefiles never race in ../lib or ../external, and propagate $(MAKE) jobserver.
+mkdir -p bin
+make -j ${numcpu} -C lib "${arMakeArgs[@]}"
+sed -i.bak -e 's/^modules = lib /modules = /' -e 's/&& make /\&\& $(MAKE) /' Makefile && rm -f Makefile.bak
+make -j ${numcpu} "${arMakeArgs[@]}"
 for mt in `ls bin/maf*`; do
 	 if [[ $STATIC_CHECK -ne 1 || $(ldd ${mt} | grep so | wc -l) -eq 0 ]]
 	 then

@@ -7,7 +7,7 @@ libTests = tests/adjacencySequencesTest.c tests/allTests.c tests/endAlignerTest.
 testObjs = $(libTests:%.c=${OBJDIR}/%.o)
 libRunEndAlignment = tests/runEndAlignment.c
 
-commonBarLibs = ${LIBDIR}/stCaf.a ${LIBDIR}/stPaf.a ${sonLibDir}/stPinchesAndCacti.a ${LIBDIR}/cactusLib.a ${sonLibDir}/cPecanLib.a
+commonBarLibs = ${LIBDIR}/stCaf.a ${LIBDIR}/stPaf.a ${LIBDIR}/stPinchesAndCacti.a ${LIBDIR}/cactusLib.a ${LIBDIR}/cPecanLib.a
 # abPOA and minipoa are only used from here, so they go here and not in LIBDEPENDS.  What links
 # bar's code is what needs relinking, and that all depends on cactusBarLib.a.  The headers are
 # what the submodules publish to include/, which poaBarAligner.c compiles against, and simde is

@@ -368,26 +368,34 @@ suball.jemalloc:
 	@echo "Skipping jemalloc build (disabled on this platform)"
 endif
 
-suball.pinchesAndCacti: suball.sonLib
-	cd submodules/pinchesAndCacti && ${archEnv} ${MAKE}
+# Isolate pinchesAndCacti, matchingAndOrdering, and cPecan into per-submodule bin/ and lib/
+# staging directories instead of letting all three write concurrently into submodules/sonLib/{bin,lib}
+# (which previously raced on submodules/sonLib/lib/safesort.h and left cPecanRealign unlinked).
+suball.pinchesAndCacti: suball.sonLib | ${BINDIR} ${LIBDIR}
+	mkdir -p submodules/pinchesAndCacti/bin submodules/pinchesAndCacti/lib
+	cd submodules/pinchesAndCacti && ${archEnv} ${MAKE} \
+	    BINDIR=$(CURDIR)/submodules/pinchesAndCacti/bin \
+	    LIBDIR=$(CURDIR)/submodules/pinchesAndCacti/lib
+	$(call linkFile,submodules/pinchesAndCacti/lib/stPinchesAndCacti.a,${LIBDIR}/stPinchesAndCacti.a)
+	$(call linkFile,submodules/pinchesAndCacti/lib/stPinchesAndCacti.a,${sonLibDir}/stPinchesAndCacti.a)
+	$(call linkInto,submodules/pinchesAndCacti/bin/[a-zA-Z]*,${BINDIR})
 
-suball.matchingAndOrdering: suball.sonLib
-	cd submodules/matchingAndOrdering && ${archEnvExt} ${MAKE} ${archCC}
+suball.matchingAndOrdering: suball.sonLib | ${BINDIR} ${LIBDIR}
+	mkdir -p submodules/matchingAndOrdering/bin submodules/matchingAndOrdering/lib submodules/matchingAndOrdering/tests/testBin
+	cd submodules/matchingAndOrdering && ${archEnvExt} ${MAKE} ${archCC} \
+	    BINDIR=$(CURDIR)/submodules/matchingAndOrdering/bin \
+	    LIBDIR=$(CURDIR)/submodules/matchingAndOrdering/lib
+	$(call linkFile,submodules/matchingAndOrdering/lib/matchingAndOrdering.a,${LIBDIR}/matchingAndOrdering.a)
+	$(call linkInto,submodules/matchingAndOrdering/bin/[a-zA-Z]*,${BINDIR})
 
-# Two workarounds for cPecan's make.
-#
-# Its last step reinstalls its bundled lastz into sonLib's bin/ and renames it, unconditionally.
-# install -p keeps that lastz's mtime, so the copy in bin/ is not seen as out of date.
-#
-# It publishes inc/*.h to sonLib's lib/, and safesort.h is also sonLib's own, so cPecan's copy lands
-# on top of sonLib's and is newer than every sonLib object, all of which depend on lib/*.h.  The
-# next sonLib make, in suball2 of the same build, then recompiled all of sonLib after everything
-# that links it had been built, so the following make relinked the whole tree.  Put sonLib's copy
-# back with its own time stamp.  The fix belongs in cPecan, by not publishing a header it does not
-# own.
-suball.cPecan: suball.sonLib
-	cd submodules/cPecan && ${archEnvExt} ${MAKE} ${archCC} INSTALL="install -p"
-	cp -p submodules/sonLib/C/inc/safesort.h submodules/sonLib/lib/safesort.h
+suball.cPecan: suball.sonLib | ${BINDIR} ${LIBDIR}
+	mkdir -p submodules/cPecan/bin submodules/cPecan/lib
+	cd submodules/cPecan && ${archEnvExt} ${MAKE} ${archCC} INSTALL="install -p" \
+	    BINDIR=$(CURDIR)/submodules/cPecan/bin \
+	    LIBDIR=$(CURDIR)/submodules/cPecan/lib \
+	    installDir=$(CURDIR)/submodules/cPecan/bin
+	$(call linkFile,submodules/cPecan/lib/cPecanLib.a,${LIBDIR}/cPecanLib.a)
+	$(call linkInto,submodules/cPecan/bin/[a-zA-Z]*,${BINDIR})
 
 suball.cactus2hal: suball.sonLib suball.hal all_libs.api | ${BINDIR}
 	cd submodules/cactus2hal && ${archEnv} ${MAKE}
@@ -499,17 +507,17 @@ suball.collapse-bubble: | ${BINDIR}
 	chmod +x submodules/collapse-bubble/scripts/merge_duplicates.py
 	$(call linkInto,submodules/collapse-bubble/scripts/merge_duplicates.py,${BINDIR})
 suball.FASTGA: suball.jemalloc | ${BINDIR}
-	cd submodules/FASTGA && sed -i.bak -e '/-lpthread/!s/-lm -lz/-lpthread -lm -lz/g' -e '/LIBS/!s/-lpthread -lm -lz/-lpthread -lm -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}"
+	cd submodules/FASTGA && sed -i.bak -e '/-lpthread/!s/-lm -lz/-lpthread -lm -lz/g' -e '/LIBS/!s/-lpthread -lm -lz/-lpthread -lm -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}" FastGA ALNtoPAF FAtoGDB GIXmake GIXrm
 	$(call linkInto,submodules/FASTGA/FastGA,${BINDIR})
 	$(call linkInto,submodules/FASTGA/ALNtoPAF,${BINDIR})
 	$(call linkInto,submodules/FASTGA/FAtoGDB,${BINDIR})
 	$(call linkInto,submodules/FASTGA/GIXmake,${BINDIR})
 	$(call linkInto,submodules/FASTGA/GIXrm,${BINDIR})
 suball.FASTAN: suball.jemalloc | ${BINDIR}
-	cd submodules/FASTAN && sed -i.bak -e 's/-lm -lz/-lm -lpthread -lz/g' -e '/LIBS/!s/-lm -lpthread -lz/-lm -lpthread -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}" || true
+	cd submodules/FASTAN && sed -i.bak -e 's/-lm -lz/-lm -lpthread -lz/g' -e '/LIBS/!s/-lm -lpthread -lz/-lm -lpthread -lz $$(LIBS)/g' Makefile && rm -f Makefile.bak && LIBS="${jemallocSubLibs}" ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}" FasTAN || true
 	$(call linkInto,submodules/FASTAN/FasTAN,${BINDIR})
 suball.alntools: | ${BINDIR}
-	cd submodules/alntools && ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}"
+	cd submodules/alntools && ${MAKE} CC="$${CC:-gcc} ${CACTUS_OPT_FLAGS}" tanbed
 	$(call linkInto,submodules/alntools/tanbed,${BINDIR})
 
 # pgrealign (--pgrealign) is pip installed with cactus from its submodule (setup.py).  Its catalog stage
@@ -552,6 +560,7 @@ endif
 
 subclean.%:
 	if [ $(shell ls submodules/$* | grep -i makefile | wc -l) != 0 ]; then cd submodules/$* && ${MAKE} clean; fi
+	@case "$*" in pinchesAndCacti|matchingAndOrdering|cPecan) rm -rf submodules/$*/bin submodules/$*/lib ;; esac
 
 ##
 # docker

@@ -6,7 +6,7 @@ libObjs = $(libSources:%.c=${OBJDIR}/%.o)
 testSources = $(wildcard tests/*.c)
 testObjs = $(testSources:%.c=${OBJDIR}/%.o)
 
-commonCafLibs = ${sonLibDir}/stPinchesAndCacti.a ${LIBDIR}/cactusLib.a ${LIBDIR}/stPaf.a
+commonCafLibs = ${LIBDIR}/stPinchesAndCacti.a ${LIBDIR}/cactusLib.a ${LIBDIR}/stPaf.a
 stCafDependencies = ${commonCafLibs} ${LIBDEPENDS}
 stCafLibs = ${commonCafLibs} ${LDLIBS}
 
