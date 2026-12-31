@@ -111,27 +111,42 @@ fi
 if needTools "${binDir}/taffy"; then
 cd ${mafBuildDir}
 rm -rf samtools-1.23 samtools-1.23.tar.bz2 taffy
-wget -nv --tries=5 --waitretry=3 --timeout=60 --retry-connrefused https://github.com/samtools/samtools/releases/download/1.23/samtools-1.23.tar.bz2
-tar --no-same-owner -xf samtools-1.23.tar.bz2
-cd samtools-1.23
-SAMTOOLS_CONFIG_OPTS=""
-if [[ $STATIC_CHECK -eq 1 ]]
-then
-	 SAMTOOLS_CONFIG_OPTS="--disable-shared --enable-static"
+unset HTSLIB_CFLAGS HTSLIB_LIBS
+if [[ $STATIC_CHECK -ne 1 ]] && pkg-config --exists htslib 2>/dev/null; then
+	 # taffy/include.mk auto-detects system/module htslib via pkg-config
+	 :
+elif [[ $STATIC_CHECK -ne 1 && -f "${CWD}/build-pangenome-tools/samtools-1.23/htslib-1.23/libhts.a" ]]; then
+	 export HTSLIB_CFLAGS="-I${CWD}/build-pangenome-tools/samtools-1.23/htslib-1.23"
+	 export HTSLIB_LIBS="${CWD}/build-pangenome-tools/samtools-1.23/htslib-1.23/libhts.a -lbz2 -ldeflate -lm -lpthread -lz -llzma -pthread -lpthread"
+else
+	 wget -nv --tries=5 --waitretry=3 --timeout=60 --retry-connrefused https://github.com/samtools/samtools/releases/download/1.23/samtools-1.23.tar.bz2
+	 tar --no-same-owner -xf samtools-1.23.tar.bz2
+	 cd samtools-1.23
+	 SAMTOOLS_CONFIG_OPTS=""
+	 if [[ $STATIC_CHECK -eq 1 ]]
+	 then
+		  SAMTOOLS_CONFIG_OPTS="--disable-shared --enable-static"
+	 fi
+	 ./configure --without-curses --disable-libcurl --enable-configure-htslib $SAMTOOLS_CONFIG_OPTS
+	 make -j ${numcpu} "${arMakeArgs[@]}" -C htslib-1.23 libhts.a
+	 export HTSLIB_CFLAGS="-I$(pwd)/htslib-1.23"
+	 export HTSLIB_LIBS="$(pwd)/htslib-1.23/libhts.a -lbz2 -ldeflate -lm -lpthread -lz -llzma -pthread -lpthread"
 fi
-./configure --without-curses --disable-libcurl --enable-configure-htslib $SAMTOOLS_CONFIG_OPTS
-make -j ${numcpu} "${arMakeArgs[@]}"
-cd htslib-1.23
-make -j ${numcpu} "${arMakeArgs[@]}" libhts.a
-export HTSLIB_CFLAGS=-I$(pwd)
-export HTSLIB_LIBS="$(pwd)/libhts.a -lbz2 -ldeflate -lm -lpthread -lz -llzma -pthread -lpthread"
 cd ${mafBuildDir}
 git clone https://github.com/ComparativeGenomicsToolkit/taffy.git
 cd taffy
 git checkout ebad8ffbb238a0dbfe13a93d7109a27b15bebe5d
-git submodule update --init --recursive
+taffyMakeArgs=()
+if [[ $STATIC_CHECK -ne 1 && -f "${CWD}/submodules/sonLib/lib/sonLib.a" && -f "${CWD}/submodules/sonLib/lib/cuTest.a" ]]; then
+	 git submodule update --init --recursive taffy/submodules/abPOA
+	 rm -rf taffy/submodules/sonLib
+	 ln -s "${CWD}/submodules/sonLib" taffy/submodules/sonLib
+	 taffyMakeArgs+=(-o ./taffy/submodules/sonLib/lib/sonLib.a -o ./taffy/submodules/sonLib/lib/cuTest.a)
+else
+	 git submodule update --init --recursive
+fi
 export HALDIR=${CWD}/submodules/hal
-LIBS="${jemallocLib} -llz4 -lzstd" make -j ${numcpu}
+LIBS="${jemallocLib} -llz4 -lzstd" make -j ${numcpu} "${taffyMakeArgs[@]}"
 if [[ $STATIC_CHECK -ne 1 || $(ldd bin/taffy | grep so | wc -l) -eq 0 ]]
 then
     mv bin/taffy ${binDir}
@@ -155,7 +170,10 @@ sed -ie 's/cflags =/cflags = ${CFLAGS}/g' inc/common.mk
 sed -ie  "s#sonLibPath = .*#sonLibPath = ${CWD}/submodules/sonLib/lib#g" inc/common.mk
 # sonLib reads gzipped fasta, so whatever links it needs zlib: add -lz after -lm on every link line
 find . -name "Makefile*" | xargs sed -i -e 's/\${lm}$/${lm} -lz/' -e 's/ -lm$/ -lm -lz/'
-make -j ${numcpu} "${arMakeArgs[@]}"
+# mafTools' top-level Makefile runs lib.all and sibling maf* sub-Makefiles concurrently, while
+# each sub-Makefile independently invokes `cd ../lib && make common.o` (racing on common.o.tmp)
+# and `cd ../external && make CuTest.a`. Build serially (takes ~2s).
+make -j 1 "${arMakeArgs[@]}"
 for mt in `ls bin/maf*`; do
 	 if [[ $STATIC_CHECK -ne 1 || $(ldd ${mt} | grep so | wc -l) -eq 0 ]]
 	 then

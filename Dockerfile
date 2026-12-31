@@ -15,7 +15,7 @@ RUN find /home/cactus -name include.local.mk -exec rm -f {} \; && \
 # Make sure abpoa doesn't build with -march=native, but something more portable
 # Todo: It would be more portable to use "sse41", but that leads to segfaults in rare cases
 # https://github.com/yangao07/abPOA/issues/26
-ENV avx2 1
+ENV avx2=1
 
 # This image is distributed, so pin include.mk's portable baseline explicitly rather than
 # leaning on it being the default: it says what this build requires, it keeps the image and
@@ -32,13 +32,13 @@ ENV CACTUS_PORTABLE_BUILD=${CACTUS_PORTABLE_BUILD} \
 
 # install Phast and enable halPhyloP compilation
 RUN cd /home/cactus && ./build-tools/downloadPhast
-ENV ENABLE_PHYLOP 1
+ENV ENABLE_PHYLOP=1
 
 # Install UCSC browser libraries to compile UDC
 # remote access.  The browser common.mk file checks for
 RUN cd /home/cactus && ./build-tools/downloadUcscLib
-ENV ENABLE_UDC 1
-ENV KENTSRC /home/cactus/submodules/kent/src
+ENV ENABLE_UDC=1
+ENV KENTSRC=/home/cactus/submodules/kent/src
 
 # build cactus binaries
 RUN cd /home/cactus && (if [ -n "${CACTUS_ARCH}" ]; then unset avx2; fi; make -j $(nproc))
@@ -95,7 +95,7 @@ COPY --from=builder /home/cactus/runtime_lib/ /home/cactus/lib/
 # update the environment
 ENV PATH="/home/cactus/cactus_env/bin:/home/cactus/bin:$PATH"
 ENV PYTHONPATH="/home/cactus"
-ENV LD_LIBRARY_PATH="/home/cactus/lib:$LD_LIBRARY_PATH"
+ENV LD_LIBRARY_PATH="/home/cactus/lib"
 
 # verify dynamic linking of all runtime binaries and sanity-check cactus + pangenome entrypoints
 RUN for i in /home/cactus/bin/* ; do \
@@ -115,10 +115,10 @@ COPY runtime/wrapper.sh /opt/cactus/
 RUN chmod 777 /opt/cactus/wrapper.sh
 
 # log the memory usage (with --realTimeLogging) for local commands
-ENV CACTUS_LOG_MEMORY 1
+ENV CACTUS_LOG_MEMORY=1
 
 # remember we're in a docker to help with error handling
-ENV CACTUS_INSIDE_CONTAINER 1
+ENV CACTUS_INSIDE_CONTAINER=1
 
 # UCSC convention is to work in /data
 RUN mkdir -p /data

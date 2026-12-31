@@ -45,7 +45,7 @@ set -beEu -o pipefail
 # minipoa takes the highest, and so built AVX2 into the legacy tarball's
 # cactus_consolidated.  avx512bw goes too, as the one level minipoa ranks above
 # avx2.
-unset sonLibRootDir PYTHONPATH CACTUS_ARCH_FLAGS CACTUS_NATIVE_BUILD CACTUS_ARCH CACTUS_TUNE CACTUS_LTO CACTUS_LTO_FLAGS avx512bw avx2 sse41 sse2
+unset sonLibRootDir PYTHONPATH CACTUS_ARCH_FLAGS CACTUS_NATIVE_BUILD CACTUS_ARCH CACTUS_TUNE CACTUS_LTO CACTUS_LTO_FLAGS CACTUS_BUILD_JEMALLOC CACTUS_USE_SYSTEM_TOOLS avx512bw avx2 sse41 sse2
 # the Makefile prepends exactly "${CWD}/bin:", so take that one prefix back off
 PATH=${PATH#"$(pwd)/bin:"}
 export PATH

@@ -390,18 +390,25 @@ CPPFLAGS += ${inclDirs:%=-I${rootPath}/%} -I${LIBDIR} -I${rootPath}/include
 cactusLibs = ${LIBDIR}/stCaf.a ${LIBDIR}/stReference.a ${LIBDIR}/cactusBarLib.a ${LIBDIR}/cactusLib.a
 sonLibLibs = ${sonLibDir}/sonLib.a ${sonLibDir}/cuTest.a
 
-# Add jemalloc if enabled
+# Add jemalloc if enabled.  Prefer a system/module jemalloc discovered via pkg-config
+# (e.g. libjemalloc-dev in containers or an HPC module) unless building static binaries
+# (-static in CFLAGS/LDFLAGS/LIBS, CACTUS_STATIC_LINK_FLAGS, or static/check-static targets)
+# or CACTUS_BUILD_JEMALLOC=1 is explicitly requested.
 ifeq ($(jemalloc),on)
+ifeq ($(strip ${CACTUS_BUILD_JEMALLOC}${CACTUS_STATIC_LINK_FLAGS}$(findstring -static,${CFLAGS} ${LDFLAGS} ${LIBS})$(filter static check-static,${MAKECMDGOALS})),)
+	sysJemallocLibs := $(shell pkg-config --libs jemalloc 2>/dev/null)
+endif
+ifneq (${sysJemallocLibs},)
+	jemallocSystem = 1
+	jemallocLib = ${sysJemallocLibs} -lm
+	jemallocDepends =
+	jemallocSubLibs = ${jemallocLib}
+else
 	jemallocLib = -ljemalloc -lm
 	jemallocDepends = ${LIBDIR}/libjemalloc.a
+	jemallocSubLibs = -L$(abspath ${LIBDIR}) ${jemallocLib}
 endif
-
-# jemalloc flags for submodules that are built by cd'ing into their own tree.  jemallocLib
-# deliberately carries no -L, because cactus's own link lines pick up -L${LIBDIR} from LDLIBS
-# below -- but a submodule that has already cd'd elsewhere cannot resolve a bare -ljemalloc
-# against the copy we build into lib/, and ${LIBDIR} is relative to the cactus root so it
-# would point at the wrong directory from there.  Empty when jemalloc is off.
-jemallocSubLibs = $(if ${jemallocLib},-L$(abspath ${LIBDIR}) ${jemallocLib})
+endif
 
 # note: the CACTUS_STATIC_LINK_FLAGS below can generally be empty -- it's used by the static builder script only
 # -lminipoa sits next to -labpoa, i.e. ahead of -lz: ld resolves archives left to right and

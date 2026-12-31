@@ -342,6 +342,10 @@ suball.sonLib: | ${BINDIR} ${LIBDIR}
 	$(call linkInto,submodules/sonLib/lib/*.a,${LIBDIR})
 
 ifeq ($(jemalloc),on)
+ifeq (${jemallocSystem},1)
+suball.jemalloc:
+	@echo "Using system jemalloc (${jemallocLib})"
+else
 # The clean first: jemalloc's build records each object's header dependencies in src/*.d,
 # and a checkout that moves the submodule to another release (5.3.0 -> 5.3.1 dropped
 # activity_callback.h) leaves those files naming headers that no longer exist, which the
@@ -358,6 +362,7 @@ ${LIBDIR}/libjemalloc.a: submodules/jemalloc/src/*.c | ${LIBDIR}
 	ln -f submodules/jemalloc/lib/libjemalloc.a ${LIBDIR}/
 
 suball.jemalloc: ${LIBDIR}/libjemalloc.a
+endif
 else
 suball.jemalloc:
 	@echo "Skipping jemalloc build (disabled on this platform)"
@@ -539,7 +544,7 @@ subclean.centrolign:
 
 ifeq ($(jemalloc),on)
 subclean.jemalloc:
-	cd submodules/jemalloc && ${MAKE} clean || true
+	if [ -f submodules/jemalloc/Makefile ]; then cd submodules/jemalloc && ${MAKE} clean || true; fi
 else
 subclean.jemalloc:
 	@echo "Skipping jemalloc clean (disabled on this platform)"
