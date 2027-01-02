@@ -20,7 +20,7 @@ from cactus.refmap.pangenome_exclusions import (
     DEPTH_TO_BED_AWK, PHASE_REASON, check_baseline_header, detect_problems,
     BASELINE_HEADER, baseline_by_key, contig_sizes_from_fai,
     event_by_pansn_prefix, event_to_pansn_prefix, intersect_intervals, merge_intervals,
-    parse_path_name, parse_split_log, read_baseline_tsv, resolve_subpath_naming,
+    parse_path_name, parse_split_log, parse_vg_path_lengths, read_baseline_tsv, resolve_subpath_naming,
     safe_event_filename, subtract_intervals, total_bp, write_baseline_tsv)
 
 
@@ -188,6 +188,33 @@ class TestHprcTwoFragmentClosure(unittest.TestCase):
             rows = contig_sizes_from_fai(fai_path, 'S288C')
             self.assertEqual(rows[0][1], 'S288C#0')
             self.assertEqual(rows[0][2], 'chrI')
+        finally:
+            shutil.rmtree(tmp_dir)
+
+    def test_mismatched_subrange_clamps_to_walked_length_and_closes_against_fai(self):
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            fai_path = os.path.join(tmp_dir, 'a.fa.fai')
+            with open(fai_path, 'w') as fai_file:
+                fai_file.write('id=A234D56C#2|25_sub_0_42605158\t42604158\t0\t60\t61\n')
+            baseline = contig_sizes_from_fai(fai_path, 'A234D56C#2')
+            vg_lines = (
+                'A234D56C#2#25#0[0-42605158]\t42604158\n'
+                '_MINIGRAPH_#0#s1[0-100]\t100\n'
+            )
+            coverage, orphans, mismatched = parse_vg_path_lengths(vg_lines, {'_MINIGRAPH_'})
+            self.assertEqual(orphans, [])
+            self.assertEqual(mismatched, [('A234D56C#2#25#0[0-42605158]', 42605158, 42604158)])
+            self.assertEqual(coverage, {('A234D56C#2', '25'): [(0, 42604158)]})
+
+            cov_path = os.path.join(tmp_dir, '25.full.cov')
+            with open(cov_path, 'w') as cov_file:
+                for (pansn, contig), ivs in sorted(coverage.items()):
+                    for s, e in merge_intervals(ivs):
+                        cov_file.write('{}\t{}\t{}\t{}\n'.format(pansn, contig, s, e))
+            result = compute_exclusions(baseline, {'full': [cov_path]}, ['full'], None, ['25'], tmp_dir)
+            self.assertEqual(result['outside_baseline_bp'], 0)
+            self.assertEqual(result['counts'], {})
         finally:
             shutil.rmtree(tmp_dir)
 

@@ -403,21 +403,14 @@ def synthetic_samples(config):
 # toil job functions
 ###############################################################################
 
-def path_coverage_job(job, config, vg_path, vg_id, chrom_name, phase):
-    """ read back what a phase graph actually contains, as intervals in input-contig coordinates.
+def parse_vg_path_lengths(lines, synthetic):
+    """ parse `vg paths -E -v` output into (coverage, orphan_names, mismatched).
 
-    returns (file_id, key_list, fragment_count) where file_id is a sorted, merged TSV of
-    pansn_prefix / base_contig / start / end.  merging here keeps the bytes crossing the jobstore
-    proportional to the number of surviving fragments rather than to the number of paths """
-    work_dir = job.fileStore.getLocalTempDir()
-    local_vg_path = os.path.join(work_dir, os.path.basename(vg_path))
-    job.fileStore.readGlobalFile(vg_id, local_vg_path)
-
-    synthetic = synthetic_samples(config)
+    clamps mismatched [start-end] subranges to (start, start + path_length), matching
+    contig_sizes_from_fai() when stale input coordinate suffixes disagree with walked lengths """
     coverage = {}
     orphan_names = []
-    lines = cactus_call(parameters=['vg', 'paths', '-E', '-v', local_vg_path],
-                        check_output=True, job_memory=job.memory)
+    mismatched = []
     for line in lines.split('\n'):
         toks = line.split('\t')
         if len(toks) < 2:
@@ -435,12 +428,32 @@ def path_coverage_job(job, config, vg_path, vg_id, chrom_name, phase):
         if sample in synthetic or sample.startswith(GREF_SAMPLE_PREFIX):
             continue
         if end - start != path_length:
-            raise RuntimeError(
-                'path {} in {} has subrange width {} but length {}; the assumption that a vg '
-                'subrange spans exactly the path it names no longer holds'.format(
-                    path_name, vg_path, end - start, path_length))
+            mismatched.append((path_name, end - start, path_length))
+            end = start + path_length
         coverage.setdefault((pansn_prefix, base_contig), []).append((start, end))
+    return coverage, orphan_names, mismatched
 
+
+def path_coverage_job(job, config, vg_path, vg_id, chrom_name, phase):
+    """ read back what a phase graph actually contains, as intervals in input-contig coordinates.
+
+    returns (file_id, key_list, fragment_count, orphan_count) where file_id is a sorted, merged TSV
+    of pansn_prefix / base_contig / start / end.  merging here keeps the bytes crossing the jobstore
+    proportional to the number of surviving fragments rather than to the number of paths """
+    work_dir = job.fileStore.getLocalTempDir()
+    local_vg_path = os.path.join(work_dir, os.path.basename(vg_path))
+    job.fileStore.readGlobalFile(vg_id, local_vg_path)
+
+    synthetic = synthetic_samples(config)
+    lines = cactus_call(parameters=['vg', 'paths', '-E', '-v', local_vg_path],
+                        check_output=True, job_memory=job.memory)
+    coverage, orphan_names, mismatched = parse_vg_path_lengths(lines, synthetic)
+
+    if mismatched:
+        RealtimeLogger.warning(
+            '{} {}: {} path(s) in {} have subrange width != walked length; using '
+            '(start, start + path_length), e.g. {}'.format(
+                chrom_name, phase, len(mismatched), vg_path, mismatched[:3]))
     if orphan_names:
         RealtimeLogger.warning('{} {}: {} path(s) are not PanSN and were skipped, e.g. {}'.format(
             chrom_name, phase, len(orphan_names), orphan_names[:3]))
